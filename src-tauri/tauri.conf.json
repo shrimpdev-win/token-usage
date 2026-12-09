@@ -1,0 +1,57 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "mainBinaryName": "token-usage",
+  "productName": "Token Usage",
+  "version": "0.3.0",
+  "identifier": "kr.argos.tokenusage",
+  "build": {
+    "beforeDevCommand": "npm run dev:ui",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build:ui",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{ "label": "main", "title": "Token Usage", "width": 400, "height": 560, "resizable": false, "maximizable": false, "minimizable": false, "decorations": false, "shadow": true, "skipTaskbar": true, "alwaysOnTop": true, "visible": false }],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "homepage": "https://shrimpdev.win/en/programs/token-usage/",
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "installer/sidebar.bmp",
+        "headerImage": "installer/header.bmp",
+        "languages": [
+          "English",
+          "Korean",
+          "SimpChinese",
+          "Japanese"
+        ],
+        "displayLanguageSelector": false,
+        "installerHooks": "installer/hooks.nsh",
+        "customLanguageFiles": {
+          "English": "installer/lang/English.nsh",
+          "Korean": "installer/lang/Korean.nsh",
+          "SimpChinese": "installer/lang/SimpChinese.nsh",
+          "Japanese": "installer/lang/Japanese.nsh"
+        }
+      }
+    },
+    "publisher": "shrimpdev",
+    "category": "Utility",
+    "shortDescription": "Plan limits for Claude Code, Codex and Antigravity",
+    "longDescription": "Track remaining CLI plan limits in the Windows taskbar or an on-screen overlay, receive optional quota alerts, and manage saved sign-ins.",
+    "copyright": "Copyright © 2026 shrimpdev"
+  }
+}

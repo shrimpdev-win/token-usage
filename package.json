@@ -1,0 +1,52 @@
+{
+  "name": "token-usage",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Windows tray app: remaining plan limits and CLI account switching for Claude Code, Codex CLI and Antigravity CLI (agy)",
+  "license": "GPL-3.0-only",
+  "author": "shrimpdev-win <shrimpdev001@gmail.com>",
+  "homepage": "https://shrimpdev.win/en/programs/token-usage/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shrimpdev-win/token-usage.git"
+  },
+  "bugs": "https://github.com/shrimpdev-win/token-usage/issues",
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "dev:ui": "vite",
+    "build:ui": "tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "lint": "eslint src vite.config.ts scripts",
+    "typecheck": "tsc --noEmit",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:desktop": "node scripts/desktop-smoke.mjs",
+    "test:layout": "node scripts/check-flyout.mjs",
+    "test:ui": "vitest run"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.12.1",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9",
+    "@tailwindcss/postcss": "^4.3.3",
+    "@tauri-apps/cli": "^2.12.1",
+    "@types/node": "^22.20.1",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "eslint": "^9",
+    "eslint-plugin-react-hooks": "^7",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8",
+    "vite": "^8.4.1",
+    "vitest": "^5.0.4"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

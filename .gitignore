@@ -1,0 +1,49 @@
+# dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# next.js
+.next/
+out/
+next-env.d.ts
+
+# production
+build/
+
+# misc
+.DS_Store
+*.pem
+*.log
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+qa-artifacts/
+test-results/
+playwright-report/
+
+# typescript
+*.tsbuildinfo
+
+# legacy capacitor / android build output
+legacy/android/app/build/
+legacy/android/build/
+legacy/android/.gradle/
+legacy/android/local.properties
+legacy/android/app/src/main/assets/public/
+
+# design source (private share) - keep the html out of git unless you want it tracked
+design/*.html
+
+# usage index cache
+.cache/
+
+# Tauri / Vite
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# crash dumps from Git Bash
+*.stackdump

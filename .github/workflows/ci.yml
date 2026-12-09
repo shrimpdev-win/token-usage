@@ -1,0 +1,52 @@
+# Windows CI: verification checks on every push and pull request.
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      # Toolchain pinned by rust-toolchain.toml.
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test:ui
+      - run: npm run build:ui
+      - name: npm audit (all dependencies)
+        run: npm audit --audit-level=high
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Rust tests (debug)
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Rust tests (release)
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --release
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Rust dependency audit
+        run: cargo audit --file src-tauri/Cargo.lock
+      - name: Desktop smoke test (isolated test identifier, synthetic logins, no network)
+        id: smoke
+        run: npm run test:desktop
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.smoke.outcome == 'failure'
+        with:
+          name: desktop-smoke-diagnostics
+          path: .cache/shots/*-smoke-*/*.png
+          include-hidden-files: true
+          if-no-files-found: ignore

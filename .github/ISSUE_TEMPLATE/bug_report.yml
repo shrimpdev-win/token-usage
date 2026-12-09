@@ -1,0 +1,31 @@
+name: 버그 신고 / Bug report
+description: 재현 절차와 실제 동작을 알려주세요. / Help us reproduce a problem.
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: 사용 환경 / Environment
+      description: Token Usage 버전, Windows 버전, 관련 서비스(Claude Code / Codex / Antigravity)를 적어주세요. / Include your Token Usage version, Windows version, and provider(s).
+      placeholder: Token Usage 0.3.0, Windows 11, Claude Code / Codex
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 재현 절차 / Steps to reproduce
+      description: 문제가 나타날 때까지의 동작을 순서대로 적어주세요. 개인 이메일·토큰·경로는 가려서 올려 주세요. / List steps to reproduce. Redact personal emails, tokens, and local paths.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 기대한 결과 / Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 실제 결과 / Actual behavior
+      description: 오류 메시지가 있다면 함께 적어주세요. / Include any error message you see.
+    validations:
+      required: true
