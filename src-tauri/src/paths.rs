@@ -85,6 +85,16 @@ fn roots(list: &str, vars: &[&str], defaults: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 pub const AGY_TARGET: &str = "gemini:antigravity";
+const AGY_UNIFIED_TARGET: &str = "gemini:antigravity-unified";
+
+fn should_upgrade_agy<T, E>(current: &str, probe: impl FnOnce() -> Result<Option<T>, E>) -> bool {
+    current == AGY_TARGET && matches!(probe(), Ok(Some(_)))
+}
+
+fn agy_recovery_allowed(current: &str, original: &str) -> bool {
+    matches!(current, AGY_TARGET | AGY_UNIFIED_TARGET) && matches!(original, AGY_TARGET | AGY_UNIFIED_TARGET)
+}
+
 const CLOUD_CODE_HOSTS: [&str; 2] = [
     "https://daily-cloudcode-pa.googleapis.com",
     "https://cloudcode-pa.googleapis.com",
@@ -194,6 +204,27 @@ impl Config {
             dirs::config_dir().as_deref(),
         );
         self.merge_custom_homes();
+        if !self.agy.is_empty()
+            && dev_env("AGY_CREDENTIAL_TARGET").is_none()
+            && should_upgrade_agy(&self.agy_target, || {
+                crate::agy::read_credential(AGY_UNIFIED_TARGET)
+            })
+        {
+            // Stay on unified through logout or token rotation. Never revive a stale account.
+            self.agy_target = AGY_UNIFIED_TARGET.into();
+            if self.agy_cli.is_some() {
+                self.agy_cli = Some(Arc::new(crate::agy::Cli::installed(
+                    self.clock.clone(),
+                    self.agy_target.clone(),
+                )));
+            }
+        }
+    }
+
+    pub(crate) fn allow_agy_recovery(&self, original: &str) -> bool {
+        self.auto_discover
+            && agy_recovery_allowed(&self.agy_target, original)
+            && dev_env("AGY_CREDENTIAL_TARGET").is_none()
     }
 
     pub fn merge_custom_homes(&mut self) {
@@ -510,6 +541,27 @@ fn discover_agy(
 #[cfg(test)]
 mod agy_discovery_tests {
     use super::*;
+
+    #[test]
+    fn agy_upgrades_after_login_and_does_not_revert_on_logout() {
+        assert!(!should_upgrade_agy::<(), ()>(AGY_TARGET, || Ok(None)));
+        assert!(!should_upgrade_agy::<(), ()>(AGY_TARGET, || Err(())));
+        assert!(should_upgrade_agy::<(), ()>(AGY_TARGET, || Ok(Some(()))));
+        assert!(!should_upgrade_agy::<(), ()>(AGY_UNIFIED_TARGET, || panic!(
+            "already unified"
+        )));
+        assert!(!should_upgrade_agy::<(), ()>("custom", || panic!(
+            "custom target"
+        )));
+    }
+
+    #[test]
+    fn agy_recovery_only_crosses_known_targets() {
+        assert!(agy_recovery_allowed(AGY_TARGET, AGY_UNIFIED_TARGET));
+        assert!(agy_recovery_allowed(AGY_UNIFIED_TARGET, AGY_TARGET));
+        assert!(!agy_recovery_allowed("custom", AGY_TARGET));
+        assert!(!agy_recovery_allowed(AGY_UNIFIED_TARGET, "custom"));
+    }
 
     #[test]
     fn discovers_desktop_app_folders_and_keeps_at_most_one_agy_home() {

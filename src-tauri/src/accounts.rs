@@ -2216,6 +2216,20 @@ impl Store {
             }
         }
         let journal: Journal = unseal_json(raw.trim())?;
+        // A CLI upgrade can change the live target after a crash. Validate and lock
+        // the original target for this rollback only, without redirecting live reads.
+        let mut recovery_config = config.clone();
+        if provider == Provider::Agy {
+            if let Some(original) = journal.changes.iter().find_map(|change| match change {
+                Change::Wincred { target, .. } => Some(target),
+                _ => None,
+            }) {
+                if config.allow_agy_recovery(original) {
+                    recovery_config.agy_target.clone_from(original);
+                }
+            }
+        }
+        let config = &recovery_config;
         if journal.provider != provider.id() || !journal.changes.iter().all(|c| allowed(config, provider, c))
         {
             return Err(T::RecoveryPathMismatch.into());

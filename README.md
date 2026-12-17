@@ -6,7 +6,7 @@
   <a href="https://shrimpdev.win/en/programs/token-usage/"><img alt="Download on shrimpdev.win" src="https://img.shields.io/badge/Download-shrimpdev.win-0f6cbd"></a>
   <a href="https://github.com/shrimpdev-win/token-usage/actions/workflows/ci.yml"><img alt="CI Checks" src="https://github.com/shrimpdev-win/token-usage/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0-blue"></a>
-  <a href="https://shrimpdev.win/en/programs/token-usage/"><img alt="Version v0.4.0" src="https://img.shields.io/badge/Version-v0.4.0-326d54"></a>
+  <a href="https://shrimpdev.win/en/programs/token-usage/"><img alt="Version v0.4.1" src="https://img.shields.io/badge/Version-v0.4.1-326d54"></a>
   <img alt="Tauri 2 · Rust · React 19" src="https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-43556c">
   <img alt="Windows x64" src="https://img.shields.io/badge/Platform-Windows%20x64-0078d4">
   <img alt="EN · KO · ZH · JA" src="https://img.shields.io/badge/Languages-EN%20%C2%B7%20KO%20%C2%B7%20ZH%20%C2%B7%20JA-654e88">
@@ -53,7 +53,7 @@ Download the official Windows x64 installer from the official website:
 - **한국어**: [**개발새우(shrimpdev.win)에서 내려받기**](https://shrimpdev.win/ko/programs/token-usage/)
 - **简体中文**: [在 shrimpdev.win 下载](https://shrimpdev.win/zh/programs/token-usage/) · **日本語**: [shrimpdev.win でダウンロード](https://shrimpdev.win/ja/programs/token-usage/)
 
-Run `Token Usage_0.4.0_x64-setup.exe` to install for your Windows account. For managed deployment, choose the MSI for your language. Use the same installer format for updates. Sign in to the CLI tools you use, then choose your services on first launch.
+Run `Token Usage_0.4.1_x64-setup.exe` to install for your Windows account. For managed deployment, choose the MSI for your language. Use the same installer format for updates. Sign in to the CLI tools you use, then choose your services on first launch.
 
 ### Keyboard shortcuts
 
