@@ -8,7 +8,9 @@ fn main() -> std::io::Result<()> {
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
     let mut args = std::env::args_os().skip(1);
-    let app = args.next().ok_or_else(|| Error::other("missing smoke executable"))?;
+    let app = args
+        .next()
+        .ok_or_else(|| Error::other("missing smoke executable"))?;
     // The job handle is private to this process. Children inherit job membership.
     let _job = unsafe {
         let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -23,7 +25,8 @@ fn main() -> std::io::Result<()> {
             JobObjectExtendedLimitInformation,
             (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
             std::mem::size_of_val(&limits) as u32,
-        ) == 0 || AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) == 0
+        ) == 0
+            || AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) == 0
         {
             return Err(Error::last_os_error());
         }

@@ -1,0 +1,18 @@
+# Keep code format checks independent of the contributor's core.autocrlf.
+*.ts text eol=lf
+*.tsx text eol=lf
+*.mjs text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.ps1 text eol=crlf
+*.nsh text eol=crlf
+*.nsi text eol=crlf
+*.ico binary
+*.bmp binary
+*.png binary
+*.woff2 binary

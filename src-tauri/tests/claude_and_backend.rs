@@ -1,15 +1,4 @@
 use serde_json::json;
-use token_usage_lib::{
-    i18n::Locale,
-    accounts::{active_login, Store},
-    agy,
-    backend::{Backend, CACHE_MS},
-    clock::Clock,
-    http::{Failure, Http, Request, Response},
-    live::{fetch, fetch_profile, FetchError, Fetched, Job},
-    paths::{display, Config, AGY_TARGET},
-    provider::Provider,
-};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -18,6 +7,17 @@ use std::{
         Arc, Mutex,
     },
     time::Duration,
+};
+use token_usage_lib::{
+    accounts::{active_login, Store},
+    agy,
+    backend::{Backend, CACHE_MS},
+    clock::Clock,
+    http::{Failure, Http, Request, Response},
+    i18n::Locale,
+    live::{fetch, fetch_profile, FetchError, Fetched, Job},
+    paths::{display, Config, AGY_TARGET},
+    provider::Provider,
 };
 
 struct TestClock(AtomicI64);
@@ -50,7 +50,10 @@ impl Http for Mock {
     }
 }
 fn mock(f: impl Fn(&Request) -> Result<Response, Failure> + Send + Sync + 'static) -> Arc<Mock> {
-    Arc::new(Mock { handler: Box::new(f), calls: Mutex::new(vec![]) })
+    Arc::new(Mock {
+        handler: Box::new(f),
+        calls: Mutex::new(vec![]),
+    })
 }
 
 fn isolated_config(root: &Path, clock: Arc<TestClock>) -> Config {
@@ -60,7 +63,10 @@ fn isolated_config(root: &Path, clock: Arc<TestClock>) -> Config {
     for d in [&claude, &codex, &agy] {
         fs::create_dir_all(d).unwrap();
     }
-    let target = format!("session-manager-claude-test:{}", root.file_name().unwrap().to_string_lossy());
+    let target = format!(
+        "session-manager-claude-test:{}",
+        root.file_name().unwrap().to_string_lossy()
+    );
     assert_ne!(target, AGY_TARGET);
     Config {
         claude: vec![claude],
@@ -75,7 +81,9 @@ fn isolated_config(root: &Path, clock: Arc<TestClock>) -> Config {
         agy_cli: None,
         clock,
         userinfo_url: None,
-        custom_homes: Default::default(), allow_agy_cli: true, auto_discover: false,
+        custom_homes: Default::default(),
+        allow_agy_cli: true,
+        auto_discover: false,
         login_settle_ms: 0,
     }
 }
@@ -114,6 +122,33 @@ fn write_claude(home: &Path, token: &str, expires_at: i64, with_profile: bool) {
 }
 
 #[test]
+fn an_old_profile_cannot_hold_or_release_a_new_credentials_slot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let start = 1_700_000_000_000;
+    let cfg = isolated_config(tmp.path(), TestClock::new(start));
+    let p = Provider::Claude;
+    let mut backend = Backend::new(cfg.clone(), mock(|_| panic!("unexpected network request")));
+    write_claude(&cfg.claude[0], "old", start + 60_000, true);
+    let (_, old) = backend.begin(p, true).unwrap();
+    assert!(backend.start_profile(&old));
+    assert!(backend.finish(old.clone(), Ok(Fetched::default())).is_none());
+
+    write_claude(&cfg.claude[0], "new", start + 60_000, true);
+    let (_, current) = backend.begin(p, true).unwrap();
+    assert!(backend.start_profile(&current));
+    let profile = json!({"accountId":"uuid-1", "organizationId":"org-1", "email":"u@example.com"});
+    assert!(!backend.finish_profile(old, Ok(profile.clone())));
+    assert!(
+        !backend.start_profile(&current),
+        "the newer profile is still in flight"
+    );
+    assert!(backend.finish_profile(current.clone(), Ok(profile)));
+    backend.finish(current, Ok(Fetched::default()));
+    let (job, _) = backend.begin(p, true).unwrap();
+    assert!(!job.want_profile);
+}
+
+#[test]
 fn claude_expired_token_uses_injected_clock_still_queries_and_accepts_200() {
     let tmp = tempfile::tempdir().unwrap();
     // Far in the past relative to real wall clock (Nov 2023) so this fails if SystemClock/now_ms() is used.
@@ -122,7 +157,10 @@ fn claude_expired_token_uses_injected_clock_still_queries_and_accepts_200() {
     write_claude(&cfg.claude[0], "TOKEN-PAST", 1_700_001_000_000, true);
 
     let login = active_login(&cfg, Provider::Claude, None).unwrap().unwrap();
-    assert!(login.expired, "expiresAt < injected clock must mark login expired");
+    assert!(
+        login.expired,
+        "expiresAt < injected clock must mark login expired"
+    );
 
     let http = mock(|r| {
         assert!(r.url.contains("api.anthropic.com/api/oauth/usage"));
@@ -152,7 +190,13 @@ fn claude_401_splits_expired_and_auth_by_expiry_flag() {
     let tmp = tempfile::tempdir().unwrap();
     let clock = TestClock::new(2_000_000);
     let cfg = isolated_config(tmp.path(), clock.clone());
-    let http = mock(|_| Ok(Response { status: 401, retry_after: None, body: None }));
+    let http = mock(|_| {
+        Ok(Response {
+            status: 401,
+            retry_after: None,
+            body: None,
+        })
+    });
 
     let expired_job = Job {
         provider: Provider::Claude,
@@ -163,14 +207,18 @@ fn claude_401_splits_expired_and_auth_by_expiry_flag() {
         agy_project: None,
         want_email: false,
     };
-    let err = fetch(http.as_ref(), &cfg, &expired_job, clock.now_ms()).err().unwrap();
+    let err = fetch(http.as_ref(), &cfg, &expired_job, clock.now_ms())
+        .err()
+        .unwrap();
     assert_eq!(err.code, "expired");
     assert!(!err.retryable);
     assert!(err.message.at(Locale::Ko).contains("Claude Code"));
 
     let mut fresh_job = expired_job;
     fresh_job.expired = false;
-    let err = fetch(http.as_ref(), &cfg, &fresh_job, clock.now_ms()).err().unwrap();
+    let err = fetch(http.as_ref(), &cfg, &fresh_job, clock.now_ms())
+        .err()
+        .unwrap();
     assert_eq!(err.code, "auth");
     assert!(!err.retryable);
     assert!(err.message.at(Locale::Ko).contains("Claude Code"));
@@ -184,7 +232,13 @@ fn backend_stops_auto_polling_after_non_retryable_error_until_login_changes_or_f
     let cfg = isolated_config(tmp.path(), clock.clone());
     write_claude(&cfg.claude[0], "TOK-1", 1_700_001_000_000, true);
 
-    let http = mock(|_| Ok(Response { status: 401, retry_after: None, body: None }));
+    let http = mock(|_| {
+        Ok(Response {
+            status: 401,
+            retry_after: None,
+            body: None,
+        })
+    });
     let mut backend = Backend::new(cfg.clone(), http.clone());
 
     let (job, ticket) = backend.begin(Provider::Claude, false).unwrap();
@@ -197,7 +251,10 @@ fn backend_stops_auto_polling_after_non_retryable_error_until_login_changes_or_f
     assert!(backend.begin(Provider::Claude, false).is_none());
 
     assert_eq!(backend.schedule(Provider::Claude).0, None);
-    assert_eq!(provider_entry(&backend.snapshot(), "claude")["resetAlertsPaused"], true);
+    assert_eq!(
+        provider_entry(&backend.snapshot(), "claude")["resetAlertsPaused"],
+        true
+    );
     // Forced refresh is still allowed immediately.
     let (forced_job, forced_ticket) = backend.begin(Provider::Claude, true).unwrap();
     let res = fetch(http.as_ref(), &cfg, &forced_job, clock.now_ms());
@@ -226,7 +283,13 @@ fn partial_non_retryable_error_does_not_halt_automatic_polling() {
     let cfg = isolated_config(tmp.path(), clock.clone());
     write_claude(&cfg.claude[0], "TOK-1", 9_000_000, true);
 
-    let http = mock(|_| Ok(Response { status: 200, retry_after: None, body: Some(json!({})) }));
+    let http = mock(|_| {
+        Ok(Response {
+            status: 200,
+            retry_after: None,
+            body: Some(json!({})),
+        })
+    });
     let mut backend = Backend::new(cfg, http);
 
     let (_, ticket) = backend.begin(Provider::Claude, false).unwrap();
@@ -256,11 +319,19 @@ fn claude_credentials_uuid_fallback_identifies_login_without_allowing_profileles
     assert!(login.claude_account.is_none());
 
     let store = Store::new(&cfg.data);
-    assert!(store.capture(&login).is_err(), "capture/switch still requires .claude.json oauthAccount");
+    assert!(
+        store.capture(&login).is_err(),
+        "capture/switch still requires .claude.json oauthAccount"
+    );
 
     let mut backend = Backend::new(cfg, mock(|_| Err(Failure::Network)));
     let snap = backend.snapshot();
-    let claude = snap["providers"].as_array().unwrap().iter().find(|p| p["provider"] == "claude").unwrap();
+    let claude = snap["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["provider"] == "claude")
+        .unwrap();
     assert_eq!(claude["authState"], "ok");
 }
 
@@ -293,7 +364,12 @@ fn provider_labels_match_app_and_cli_naming() {
 }
 
 fn provider_entry<'a>(snap: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
-    snap["providers"].as_array().unwrap().iter().find(|p| p["provider"] == id).unwrap()
+    snap["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["provider"] == id)
+        .unwrap()
 }
 
 #[test]
@@ -360,14 +436,19 @@ fn claude_profileless_login_verifies_via_credentials_uuids_and_promotes_usage() 
 
     // Verified profile is cached for these bytes: next lookup must NOT keep polling `/api/oauth/profile`.
     let (next_job, _) = backend.begin(Provider::Claude, true).unwrap();
-    assert!(!next_job.want_profile, "verified profile must be cached to prevent infinite profile polling");
+    assert!(
+        !next_job.want_profile,
+        "verified profile must be cached to prevent infinite profile polling"
+    );
 
     // Enabling account saving reports a clear `.claude.json` absence message without writing a broken snapshot.
     backend.saving = true;
     let saved_snap = backend.snapshot();
     let saved_claude = provider_entry(&saved_snap, "claude");
     assert!(
-        saved_claude["storageError"].as_str().is_some_and(|s| s.contains(".claude.json")),
+        saved_claude["storageError"]
+            .as_str()
+            .is_some_and(|s| s.contains(".claude.json")),
         "expected clear .claude.json storageError, got {:?}",
         saved_claude["storageError"]
     );
@@ -389,13 +470,21 @@ fn claude_end_to_end_lifecycle_succeeds_expires_pauses_then_recovers_on_external
                 0 => Ok(Response {
                     status: 200,
                     retry_after: None,
-                    body: Some(json!({"five_hour": {"utilization": 30.0, "resets_at": "2026-12-01T00:00:00Z"}})),
+                    body: Some(
+                        json!({"five_hour": {"utilization": 30.0, "resets_at": "2026-12-01T00:00:00Z"}}),
+                    ),
                 }),
-                1 => Ok(Response { status: 401, retry_after: None, body: None }),
+                1 => Ok(Response {
+                    status: 401,
+                    retry_after: None,
+                    body: None,
+                }),
                 _ => Ok(Response {
                     status: 200,
                     retry_after: None,
-                    body: Some(json!({"five_hour": {"utilization": 12.0, "resets_at": "2026-12-01T05:00:00Z"}})),
+                    body: Some(
+                        json!({"five_hour": {"utilization": 12.0, "resets_at": "2026-12-01T05:00:00Z"}}),
+                    ),
                 }),
             }
         } else {
@@ -420,7 +509,10 @@ fn claude_end_to_end_lifecycle_succeeds_expires_pauses_then_recovers_on_external
     let prof1 = fetch_profile(http.as_ref(), &job1);
     backend.finish_profile(ticket1, prof1);
     let snap1 = backend.snapshot();
-    assert_eq!(provider_entry(&snap1, "claude")["windows"][0]["utilization"], 30.0);
+    assert_eq!(
+        provider_entry(&snap1, "claude")["windows"][0]["utilization"],
+        30.0
+    );
     assert!(provider_entry(&snap1, "claude")["error"].is_null());
 
     // 2. Token expires, server returns 401 -> `expired`, automatic polling stops.
@@ -436,7 +528,10 @@ fn claude_end_to_end_lifecycle_succeeds_expires_pauses_then_recovers_on_external
     assert_eq!(provider_entry(&snap2, "claude")["error"]["retryable"], false);
 
     clock.set(1_700_006_000_000 + CACHE_MS + 120_000);
-    assert!(backend.begin(Provider::Claude, false).is_none(), "auto-polling must stay paused on expired token");
+    assert!(
+        backend.begin(Provider::Claude, false).is_none(),
+        "auto-polling must stay paused on expired token"
+    );
 
     // 3. External CLI updates `.credentials.json` (new fingerprint) -> next non-forced poll recovers automatically.
     phase.store(2, Ordering::Relaxed);
@@ -468,7 +563,12 @@ fn claude_expires_at_accepts_seconds_and_rfc3339_timestamps() {
         json!({"claudeAiOauth": {"accessToken": "T1", "expiresAt": 1_699_000_000}}).to_string(),
     )
     .unwrap();
-    assert!(active_login(&cfg, Provider::Claude, None).unwrap().unwrap().expired);
+    assert!(
+        active_login(&cfg, Provider::Claude, None)
+            .unwrap()
+            .unwrap()
+            .expired
+    );
 
     // Unix seconds in the future (> 1_700_000_000).
     fs::write(
@@ -476,7 +576,12 @@ fn claude_expires_at_accepts_seconds_and_rfc3339_timestamps() {
         json!({"claudeAiOauth": {"accessToken": "T2", "expiresAt": 1_701_000_000}}).to_string(),
     )
     .unwrap();
-    assert!(!active_login(&cfg, Provider::Claude, None).unwrap().unwrap().expired);
+    assert!(
+        !active_login(&cfg, Provider::Claude, None)
+            .unwrap()
+            .unwrap()
+            .expired
+    );
 
     // RFC3339 string in the past.
     fs::write(
@@ -484,7 +589,12 @@ fn claude_expires_at_accepts_seconds_and_rfc3339_timestamps() {
         json!({"claudeAiOauth": {"accessToken": "T3", "expiresAt": "2020-01-01T00:00:00Z"}}).to_string(),
     )
     .unwrap();
-    assert!(active_login(&cfg, Provider::Claude, None).unwrap().unwrap().expired);
+    assert!(
+        active_login(&cfg, Provider::Claude, None)
+            .unwrap()
+            .unwrap()
+            .expired
+    );
 }
 
 #[cfg(windows)]
@@ -547,7 +657,10 @@ fn agy_expired_refresh_during_fetch_preserves_windows_and_rejects_account_switch
     let now_ms = 1_796_083_200_000_i64;
     let clock = TestClock::new(now_ms);
     let mut cfg = isolated_config(tmp.path(), clock.clone());
-    let target = format!("session-manager-agy-refresh-test:{}", tmp.path().file_name().unwrap().to_string_lossy());
+    let target = format!(
+        "session-manager-agy-refresh-test:{}",
+        tmp.path().file_name().unwrap().to_string_lossy()
+    );
     assert_ne!(target, AGY_TARGET);
     let _cleanup = Cleanup(target.clone());
     cfg.agy_target = target.clone();
@@ -578,11 +691,19 @@ fn agy_expired_refresh_during_fetch_preserves_windows_and_rejects_account_switch
 
     let snap = backend.snapshot();
     let agy_state = provider_entry(&snap, "agy");
-    assert!(agy_state["error"].is_null(), "unexpected error: {:?}", agy_state["error"]);
+    assert!(
+        agy_state["error"].is_null(),
+        "unexpected error: {:?}",
+        agy_state["error"]
+    );
     let windows = agy_state["windows"].as_array().unwrap();
     assert_eq!(windows.len(), 2);
-    assert!(windows.iter().any(|w| w["id"] == "gemini-5h" && w["utilization"] == 20.0));
-    assert!(windows.iter().any(|w| w["id"] == "gemini-weekly" && w["utilization"] == 10.0));
+    assert!(windows
+        .iter()
+        .any(|w| w["id"] == "gemini-5h" && w["utilization"] == 20.0));
+    assert!(windows
+        .iter()
+        .any(|w| w["id"] == "gemini-weekly" && w["utilization"] == 10.0));
 
     // Security check: if a DIFFERENT account (sub-b) is written while lookup is in flight,
     // finish() MUST discard the result so sub-b never gets sub-a's windows.
@@ -607,7 +728,11 @@ fn agy_expired_refresh_during_fetch_preserves_windows_and_rejects_account_switch
     let (job_aba, ticket_aba) = backend.begin(Provider::Agy, true).unwrap();
     let res_aba = fetch(http.as_ref(), &cfg, &job_aba, clock.now_ms());
     assert!(res_aba.is_ok());
-    agy::write_blob(&target, &agy_blob("sub-b", "b@example.com", "ACCESS-B2", "2030-01-01T00:00:00Z")).unwrap();
+    agy::write_blob(
+        &target,
+        &agy_blob("sub-b", "b@example.com", "ACCESS-B2", "2030-01-01T00:00:00Z"),
+    )
+    .unwrap();
     let _saw_b = backend.snapshot();
     agy::write_blob(&target, &fresh_a).unwrap();
     let _back_to_a = backend.snapshot();
@@ -616,7 +741,11 @@ fn agy_expired_refresh_during_fetch_preserves_windows_and_rejects_account_switch
     backend.finish(ticket_aba, Ok(fresh_backend_check));
     let snap_aba = backend.snapshot();
     assert!(
-        !provider_entry(&snap_aba, "agy")["windows"].as_array().unwrap().iter().any(|w| w["utilization"] == 99.0),
+        !provider_entry(&snap_aba, "agy")["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["utilization"] == 99.0),
         "A -> B -> A transition must bump account_generation and discard the stale ticket"
     );
 }
@@ -632,7 +761,10 @@ fn windows_paths_match_case_insensitively_for_pin_and_claude_profile() {
     let lower = PathBuf::from(display(&home).to_ascii_lowercase());
 
     cfg.default_claude_home = Some(upper.clone());
-    assert_eq!(cfg.claude_profile(&lower), lower.parent().unwrap().join(".claude.json"));
+    assert_eq!(
+        cfg.claude_profile(&lower),
+        lower.parent().unwrap().join(".claude.json")
+    );
 
     let mut backend = Backend::new(cfg, mock(|_| Err(Failure::Network)));
     let flipped = display(&home).to_ascii_uppercase();
@@ -710,7 +842,10 @@ fn claude_verified_refreshed_token_switches_and_profile_first_captures() {
     });
     let mut backend = Backend::new(cfg.clone(), http.clone());
     backend.saving = true;
-    assert!(backend.switch(Provider::Claude, "uuid-b:org-b").is_err(), "unverified refreshed Claude token must not switch");
+    assert!(
+        backend.switch(Provider::Claude, "uuid-b:org-b").is_err(),
+        "unverified refreshed Claude token must not switch"
+    );
 
     // Verify A2 via finish_profile BEFORE any usage finishes (unverified_usage is None):
     // finish_profile itself must capture A2 into Store, AND Backend::switch to B must succeed!
@@ -729,11 +864,15 @@ fn claude_verified_refreshed_token_switches_and_profile_first_captures() {
 
     // Now even if A2 wasn't yet saved on disk (simulate by reverting store to A1 while verified_profiles holds A2):
     store.capture(&login_a1).unwrap();
-    assert!(store.get(Provider::Claude, "uuid-a:org-a").unwrap().files[".credentials.json"].contains("TOK-A1"));
+    assert!(
+        store.get(Provider::Claude, "uuid-a:org-a").unwrap().files[".credentials.json"].contains("TOK-A1")
+    );
 
     // Backend::switch passes verified_profiles to switch_from_verified, saving A2 and switching cleanly to B!
     backend.switch(Provider::Claude, "uuid-b:org-b").unwrap();
-    assert!(fs::read_to_string(home.join(".credentials.json")).unwrap().contains("TOK-B1"));
+    assert!(fs::read_to_string(home.join(".credentials.json"))
+        .unwrap()
+        .contains("TOK-B1"));
     assert!(
         store.get(Provider::Claude, "uuid-a:org-a").unwrap().files[".credentials.json"].contains("TOK-A2"),
         "switch_from_verified must capture the verified refreshed A2 token before switching to B"
@@ -776,7 +915,10 @@ fn agy_rpc_401_403_halts_auto_polling_unless_cli_refreshes_token() {
     let now_ms = 1_796_083_200_000_i64;
     let clock = TestClock::new(now_ms);
     let mut cfg = isolated_config(tmp.path(), clock.clone());
-    let target = format!("session-manager-agy-401-test:{}", tmp.path().file_name().unwrap().to_string_lossy());
+    let target = format!(
+        "session-manager-agy-401-test:{}",
+        tmp.path().file_name().unwrap().to_string_lossy()
+    );
     let _cleanup = Cleanup(target.clone());
     cfg.agy_target = target.clone();
 
@@ -801,19 +943,37 @@ fn agy_rpc_401_403_halts_auto_polling_unless_cli_refreshes_token() {
 
     // 1) RPC returns 403 (forbidden, non-retryable), CLI returns fallback windows without refreshing token ->
     //    auto-polling MUST stop (must NOT loop every CACHE_MS).
-    let http_403 = mock(|_| Ok(Response { status: 403, retry_after: None, body: None }));
+    let http_403 = mock(|_| {
+        Ok(Response {
+            status: 403,
+            retry_after: None,
+            body: None,
+        })
+    });
     let mut backend = Backend::new(cfg.clone(), http_403.clone());
     let (job, ticket) = backend.begin(Provider::Agy, false).unwrap();
     let res = fetch(http_403.as_ref(), &cfg, &job, clock.now_ms()).unwrap();
-    assert_eq!(res.partial_error.as_ref().map(|e| e.code.as_str()), Some("forbidden"));
+    assert_eq!(
+        res.partial_error.as_ref().map(|e| e.code.as_str()),
+        Some("forbidden")
+    );
     assert!(!res.cli_failed);
     assert_eq!(backend.finish(ticket, Ok(res)), None);
 
     clock.set(now_ms + CACHE_MS + 60_000);
-    assert!(backend.begin(Provider::Agy, false).is_none(), "403 RPC partial failure must halt automatic polling");
+    assert!(
+        backend.begin(Provider::Agy, false).is_none(),
+        "403 RPC partial failure must halt automatic polling"
+    );
 
     // 2) RPC returns 401 (auth), CLI does NOT refresh token -> auto-polling MUST stop.
-    let http_401 = mock(|_| Ok(Response { status: 401, retry_after: None, body: None }));
+    let http_401 = mock(|_| {
+        Ok(Response {
+            status: 401,
+            retry_after: None,
+            body: None,
+        })
+    });
     let mut backend_401 = Backend::new(cfg.clone(), http_401.clone());
     let (job, ticket) = backend_401.begin(Provider::Agy, false).unwrap();
     let res = fetch(http_401.as_ref(), &cfg, &job, clock.now_ms()).unwrap();
@@ -821,7 +981,10 @@ fn agy_rpc_401_403_halts_auto_polling_unless_cli_refreshes_token() {
     assert_eq!(backend_401.finish(ticket, Ok(res)), None);
 
     clock.set(now_ms + CACHE_MS * 3 + 120_000);
-    assert!(backend_401.begin(Provider::Agy, false).is_none(), "un-refreshed 401 RPC partial failure must halt automatic polling");
+    assert!(
+        backend_401.begin(Provider::Agy, false).is_none(),
+        "un-refreshed 401 RPC partial failure must halt automatic polling"
+    );
 
     // 3) RPC returns 401 (auth), CLI runs uncached AND refreshes token in Credential Manager ->
     //    finish() MUST clear stale auth error, return Some(false), and immediate begin(false) uses ACCESS-2!
@@ -829,14 +992,27 @@ fn agy_rpc_401_403_halts_auto_polling_unless_cli_refreshes_token() {
     *runner.next_blob.lock().unwrap() = Some(make_blob("ACCESS-2"));
     let (job, ticket) = backend_401.begin(Provider::Agy, true).unwrap();
     let res = fetch(http_401.as_ref(), &cfg, &job, clock.now_ms()).unwrap();
-    assert_eq!(runner.usage_calls.load(Ordering::SeqCst), calls_before + 1, "401 must bypass Cli.cache to refresh token");
+    assert_eq!(
+        runner.usage_calls.load(Ordering::SeqCst),
+        calls_before + 1,
+        "401 must bypass Cli.cache to refresh token"
+    );
     assert_eq!(res.partial_error.as_ref().map(|e| e.code.as_str()), Some("auth"));
-    assert_eq!(backend_401.finish(ticket, Ok(res)), Some(false), "refreshed token after 401 must schedule a clean follow-up poll");
+    assert_eq!(
+        backend_401.finish(ticket, Ok(res)),
+        Some(false),
+        "refreshed token after 401 must schedule a clean follow-up poll"
+    );
 
     let snap = backend_401.snapshot();
     let agy_row = provider_entry(&snap, "agy");
-    assert!(agy_row["error"].is_null(), "stale pre-refresh auth error must not attach to refreshed token");
-    let (next_job, _next_ticket) = backend_401.begin(Provider::Agy, false).expect("follow-up poll must start immediately for refreshed token");
+    assert!(
+        agy_row["error"].is_null(),
+        "stale pre-refresh auth error must not attach to refreshed token"
+    );
+    let (next_job, _next_ticket) = backend_401
+        .begin(Provider::Agy, false)
+        .expect("follow-up poll must start immediately for refreshed token");
     assert_eq!(next_job.token.as_deref(), Some("ACCESS-2"));
 }
 
@@ -876,7 +1052,10 @@ fn confirmed_opaque_agy_refresh_preserves_windows_and_schedules_reconfirmation()
     let now_ms = 1_796_083_200_000_i64;
     let clock = TestClock::new(now_ms);
     let mut cfg = isolated_config(tmp.path(), clock.clone());
-    let target = format!("session-manager-agy-opaque-refresh:{}", tmp.path().file_name().unwrap().to_string_lossy());
+    let target = format!(
+        "session-manager-agy-opaque-refresh:{}",
+        tmp.path().file_name().unwrap().to_string_lossy()
+    );
     let _cleanup = Cleanup(target.clone());
     cfg.agy_target = target.clone();
     cfg.userinfo_url = Some("https://userinfo.invalid".into());
@@ -895,12 +1074,18 @@ fn confirmed_opaque_agy_refresh_preserves_windows_and_schedules_reconfirmation()
     let initial = opaque_blob("ACCESS-OLD", "rt-opaque-1", "2020-01-01T00:00:00Z");
     agy::write_blob(&target, &initial).unwrap();
     let login = active_login(&cfg, Provider::Agy, None).unwrap().unwrap();
-    Store::new(&cfg.data).confirm_agy_subject(&login, "sub-opaque", "opaque@example.com").unwrap();
+    Store::new(&cfg.data)
+        .confirm_agy_subject(&login, "sub-opaque", "opaque@example.com")
+        .unwrap();
     let confirmed_key = subject_key("google", &["sub-opaque"]);
 
     let runner = Arc::new(OpaqueRefreshRunner {
         target: target.clone(),
-        next_blob: Mutex::new(Some(opaque_blob("ACCESS-FRESH", "rt-opaque-1", "2099-01-01T00:00:00Z"))),
+        next_blob: Mutex::new(Some(opaque_blob(
+            "ACCESS-FRESH",
+            "rt-opaque-1",
+            "2099-01-01T00:00:00Z",
+        ))),
     });
     cfg.agy_cli = Some(Arc::new(agy::Cli::new(runner.clone(), clock.clone())));
 
@@ -916,38 +1101,70 @@ fn confirmed_opaque_agy_refresh_preserves_windows_and_schedules_reconfirmation()
     // (temporarily yielding "refresh:..."), finish() must preserve the CLI windows and schedule follow-up!
     let _mid = backend.snapshot();
     let again = backend.finish(ticket, Ok(res));
-    assert_eq!(again, Some(false), "opaque demotion during refresh must schedule follow-up poll");
+    assert_eq!(
+        again,
+        Some(false),
+        "opaque demotion during refresh must schedule follow-up poll"
+    );
 
     let snap = backend.snapshot();
     let agy_row = provider_entry(&snap, "agy");
     assert!(agy_row["error"].is_null());
-    assert_eq!(agy_row["windows"].as_array().unwrap().len(), 2, "CLI quota windows must be preserved");
-    assert!(agy_row["windows"].as_array().unwrap().iter().any(|w| w["id"] == "gemini-5h" && w["utilization"] == 25.0));
+    assert_eq!(
+        agy_row["windows"].as_array().unwrap().len(),
+        2,
+        "CLI quota windows must be preserved"
+    );
+    assert!(agy_row["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["id"] == "gemini-5h" && w["utilization"] == 25.0));
 
     // Follow-up poll runs immediately with want_email=true to re-confirm the rotated blob!
-    let (next_job, next_ticket) = backend.begin(Provider::Agy, false).expect("follow-up poll must start immediately");
+    let (next_job, next_ticket) = backend
+        .begin(Provider::Agy, false)
+        .expect("follow-up poll must start immediately");
     assert!(!next_job.expired);
     assert_eq!(next_job.token.as_deref(), Some("ACCESS-FRESH"));
-    assert!(next_job.want_email, "follow-up poll must request userinfo re-confirmation");
+    assert!(
+        next_job.want_email,
+        "follow-up poll must request userinfo re-confirmation"
+    );
     backend.finish(next_ticket.clone(), Ok(Fetched {
         windows: vec![json!({"id":"gemini-5h","label":"Gemini · 5시간","utilization":25.0,"source":"live","origin":"api","observedAt":"2026-12-01T00:00:00.000Z"})],
         ..Default::default()
     }));
-    assert!(backend.finish_profile(next_ticket, Ok(json!({"email":"opaque@example.com","subject":"sub-opaque"}))));
+    assert!(backend.finish_profile(
+        next_ticket,
+        Ok(json!({"email":"opaque@example.com","subject":"sub-opaque"}))
+    ));
     let reconfirmed = backend.snapshot();
-    assert_eq!(provider_entry(&reconfirmed, "agy")["activeAccountId"], confirmed_key);
+    assert_eq!(
+        provider_entry(&reconfirmed, "agy")["activeAccountId"],
+        confirmed_key
+    );
 
     // Security check: if a DIFFERENT refresh token is written mid-flight, finish() MUST discard the result!
     agy::write_blob(&target, &initial).unwrap();
     let login_again = active_login(&cfg, Provider::Agy, None).unwrap().unwrap();
-    Store::new(&cfg.data).confirm_agy_subject(&login_again, "sub-opaque", "opaque@example.com").unwrap();
+    Store::new(&cfg.data)
+        .confirm_agy_subject(&login_again, "sub-opaque", "opaque@example.com")
+        .unwrap();
     let (job_other, ticket_other) = backend.begin(Provider::Agy, true).unwrap();
-    *runner.next_blob.lock().unwrap() = Some(opaque_blob("ACCESS-OTHER", "rt-different-user", "2099-01-01T00:00:00Z"));
+    *runner.next_blob.lock().unwrap() = Some(opaque_blob(
+        "ACCESS-OTHER",
+        "rt-different-user",
+        "2099-01-01T00:00:00Z",
+    ));
     let res_other = fetch(http.as_ref(), &cfg, &job_other, clock.now_ms()).unwrap();
     backend.finish(ticket_other, Ok(res_other));
     let snap_other = backend.snapshot();
     assert!(
-        provider_entry(&snap_other, "agy")["windows"].as_array().unwrap().is_empty(),
+        provider_entry(&snap_other, "agy")["windows"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
         "different refresh token must not inherit previous account's windows"
     );
 }

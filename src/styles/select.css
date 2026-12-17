@@ -1,0 +1,118 @@
+/* Retain native select semantics and keyboard/typeahead behavior in every WebView. */
+@layer components {
+  .field,
+  select {
+    min-height: 32px;
+    min-width: 0;
+    max-width: 100%;
+    color: var(--color-ink);
+    background: var(--color-surface-2);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-control);
+    padding: 6px 10px;
+    font: inherit;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    line-height: 18px;
+    transition:
+      background-color 140ms,
+      border-color 140ms;
+  }
+  .field:hover,
+  select:enabled:hover {
+    border-color: var(--color-border-strong);
+  }
+  .field:focus,
+  select:open {
+    border-color: var(--color-accent);
+  }
+  select {
+    appearance: none;
+    padding-right: 30px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='14' viewBox='0 0 12 14'%3E%3Cpath d='m3 5 3-3 3 3M3 9l3 3 3-3' fill='none' stroke='%23838b98' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+    text-align: start;
+  }
+  select:disabled {
+    opacity: 0.55;
+  }
+  .setting-actions > select {
+    width: 100%;
+  }
+  .setting-actions > select:is(#warn-percent, #critical-percent) {
+    min-width: 78px;
+  }
+
+  @supports (appearance: base-select) {
+    select,
+    ::picker(select) {
+      appearance: base-select;
+    }
+    select {
+      align-items: center;
+    }
+    select::picker-icon {
+      display: none;
+    }
+    select::picker(select) {
+      padding: 5px;
+      margin-block: 4px;
+      width: max-content;
+      min-width: min(100vw - 24px, max(140px, anchor-size(width)));
+      max-width: calc(100vw - 24px);
+      max-height: min(260px, 70dvh);
+      border: 1px solid var(--color-border-strong);
+      border-radius: 12px;
+      box-shadow: var(--shadow-modal);
+      background: var(--color-surface);
+      color: var(--color-ink);
+      font: inherit;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      scrollbar-color: var(--scroll-thumb) transparent;
+      inset-inline: auto anchor(right);
+      position-try-fallbacks:
+        flip-block,
+        flip-inline,
+        flip-block flip-inline;
+    }
+    select option {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      min-height: 32px;
+      padding: 6px 9px;
+      border-radius: 7px;
+      color: var(--color-ink);
+      font-weight: 475;
+      font-size: var(--text-sm);
+      white-space: normal;
+      overflow-wrap: anywhere;
+      cursor: pointer;
+    }
+    select option:checked {
+      background: var(--color-accent-soft);
+      color: var(--color-accent);
+      font-weight: 600;
+    }
+    select option::checkmark {
+      order: 1;
+      content: "✓";
+      font-weight: 650;
+    }
+    select option:enabled:is(:hover, :focus-visible) {
+      color: var(--color-on-accent);
+      background: var(--color-accent-btn);
+      outline: none;
+    }
+    select option:disabled {
+      color: var(--color-ink-3);
+      cursor: default;
+    }
+  }
+}

@@ -6,7 +6,7 @@
   <a href="https://shrimpdev.win/ko/programs/token-usage/"><img alt="shrimpdev.win 다운로드" src="https://img.shields.io/badge/Download-shrimpdev.win-0f6cbd"></a>
   <a href="https://github.com/shrimpdev-win/token-usage/actions/workflows/ci.yml"><img alt="CI Checks" src="https://github.com/shrimpdev-win/token-usage/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0-blue"></a>
-  <a href="https://shrimpdev.win/ko/programs/token-usage/"><img alt="Version v0.3.0" src="https://img.shields.io/badge/Version-v0.3.0-326d54"></a>
+  <a href="https://shrimpdev.win/ko/programs/token-usage/"><img alt="Version v0.4.0" src="https://img.shields.io/badge/Version-v0.4.0-326d54"></a>
   <img alt="Tauri 2 · Rust · React 19" src="https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-43556c">
   <img alt="Windows x64" src="https://img.shields.io/badge/Platform-Windows%20x64-0078d4">
   <img alt="EN · KO · ZH · JA" src="https://img.shields.io/badge/Languages-EN%20%C2%B7%20KO%20%C2%B7%20ZH%20%C2%B7%20JA-654e88">
@@ -19,29 +19,33 @@
 [English](README.md) | **한국어**
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-ko-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/home-ko-light.png">
-  <img src="docs/screenshots/home-ko-light.png" alt="Token Usage v0.3.0 Command Capsule 위젯과 Command Rail 홈 화면 (Claude Code, Codex, Antigravity 남은 한도)" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/0.4/home-ko-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/0.4/home-ko-light.png">
+  <img src="docs/screenshots/0.4/home-ko-light.png" alt="Token Usage 위젯, 세 서비스의 잔량과 Claude Code 한도 상세 화면" width="100%">
 </picture>
 
 ## 왜 Token Usage인가요?
 
-터미널을 열거나 명령을 입력하지 않아도 **Claude Code**, **Codex CLI**, **Antigravity CLI (`agy`)**의 5시간·주간 남은 한도를 Windows 작업표시줄이나 화면 위 작은 캡슐 막대에서 바로 확인할 수 있습니다. 별도 서버나 원격 측정 없이 이 PC에서만 동작하며, 실제로 쓰는 서비스만 골라 표시하고 원할 때 Windows DPAPI로 암호화된 저장 계정을 한 번에 비교·전환할 수 있습니다.
+Windows 작업표시줄에서 **Claude Code**, **Codex**, **Antigravity**의 남은 한도를 확인하세요. 위젯을 클릭하면 서비스별 리셋 시각과 저장한 계정을 볼 수 있습니다. 계정 저장은 선택 사항이며, 저장한 로그인 정보는 현재 Windows 사용자의 DPAPI로 암호화됩니다.
 
 ## 주요 기능
 
 | 기능 | 설명 |
 | --- | --- |
-| **Command Capsule 잔량 표시** | 작업표시줄 위젯 또는 화면 위 오버레이에 서비스 아이콘, 굵은 백분율, 얇은 브랜드·상태 진행 막대를 간결하게 표시합니다. 작업표시줄 공간이 부족하면 오버레이로 자동 전환하며, 마우스를 올리면 서비스 이름과 비율만 깔끔하게 보여 줍니다. 우클릭으로 즉시 새로고침하거나 표시 방식을 바꿀 수 있습니다. |
-| **Command Rail 메인 창** | 상태 점이 달린 왼쪽 아이콘 레일, 간결한 상단 바(`남음 %` / `사용 %` 즉시 전환, 항상 위 고정 핀, 닫기), 레일 하단 새로고침 아이콘으로 정리했습니다. |
+| **작업표시줄과 오버레이** | 앱 아이콘과 알림 영역 사이에 위젯을 배치합니다. 공간이 부족하거나 아이콘 경계를 읽기 어려운 동안에는 화면 위 오버레이로 표시합니다. 우클릭하면 표시 방식을 바꾸거나 새로고침할 수 있습니다. |
+| **서비스별 한도** | 왼쪽 서비스 아이콘을 선택하면 한도별 잔량, 리셋 시각, 이전 값의 기준 시각을 볼 수 있습니다. 상단에서 남은 비율과 사용한 비율을 전환할 수 있습니다. |
 | **테마 & 쓸 서비스 선택** | **시스템 · 다크 · 라이트** 테마를 지원하며, 첫 실행 온보딩이나 설정 최상단에서 표시할 서비스만 켜고 끌 수 있습니다. |
-| **암호화 계정 전환 & 일괄 조회** | 계정 저장을 켜면 현재 로그인 정보를 **Windows DPAPI**(현재 사용자 전용)로 암호화해 보관합니다. 저장된 모든 계정의 남은 한도를 한 번에 확인하고 별명을 붙이거나 안전하게 전환할 수 있습니다. |
+| **저장 계정** | 현재 계정을 맨 위에 표시합니다. 전체 잔량을 한 번에 조회하고, 계정별 조회 실패나 로그인 만료를 확인하세요. 계정명을 누르면 별칭을 편집할 수 있습니다. |
 | **알림 & 조회 주기** | 기본 꺼짐 상태인 한도 알림(경고·위험 비율 사용자 지정, 기본 20%·5%)과 리셋 회복 알림을 지원합니다. 수동·1·2·5·15·30·60분 조회 주기와 창 열기 전역 단축키를 설정할 수 있습니다. |
 | **4개 언어 지원** | 한국어, English, 简体中文, 日本語 UI와 설치 마법사를 기본 제공합니다. |
 
-| 서비스 상세 및 저장된 계정 전환 | 한 화면 즉시 적용 설정 |
+| 저장 계정 | 언어 선택 |
 | :---: | :---: |
-| <img src="docs/screenshots/detail-dark.png" width="380" alt="Claude Code 5시간·주간 한도 상세 및 암호화 저장 계정 목록"> | <img src="docs/screenshots/settings-dark.png" width="380" alt="표시할 서비스 토글, 한도 표시 기준, 테마, 잔량 표시 방식 설정 화면"> |
+| <img src="docs/screenshots/0.4/accounts-ko-light.png" width="380" alt="잔량과 전환 버튼, 다시 로그인해야 하는 계정"> | <img src="docs/screenshots/0.4/language-ko-dark.png" width="380" alt="다크 모드에서 언어를 선택하는 메뉴"> |
+
+[로그인 만료 안내](docs/screenshots/0.4/expired-ko-light.png) · [새 설치](docs/screenshots/0.4/setup-ko.png) · [업데이트](docs/screenshots/0.4/setup-ko-update.png) · [설치 완료](docs/screenshots/0.4/setup-ko-done.png)
+
+스크린샷의 계정과 한도는 모두 예시입니다.
 
 ## 다운로드 및 설치
 
@@ -51,7 +55,7 @@
 - **English**: [**Download Token Usage on shrimpdev.win**](https://shrimpdev.win/en/programs/token-usage/)
 - **简体中文**: [在 shrimpdev.win 下载](https://shrimpdev.win/zh/programs/token-usage/) · **日本語**: [shrimpdev.win でダウンロード](https://shrimpdev.win/ja/programs/token-usage/)
 
-`Token Usage_0.3.0_x64-setup.exe`를 실행하면 관리자 권한 없이 현재 사용자 계정에 설치됩니다. 사용하는 CLI 도구(`claude` `/login`, Codex CLI, `agy`)에 미리 로그인해 둔 뒤, 첫 실행 화면에서 표시할 서비스를 고르면 바로 시작합니다.
+현재 Windows 계정에 설치하려면 `Token Usage_0.4.0_x64-setup.exe`를 실행하세요. 설치 창에서 자동 시작과 바탕 화면 바로가기를 선택할 수 있습니다. WebView2 설치 화면을 열 수 없으면 기본 NSIS 설치 마법사로 전환됩니다. 관리자가 일괄 배포할 때는 해당 언어의 MSI를 사용할 수 있습니다. 업데이트할 때는 기존 설치와 같은 형식을 사용하세요.
 
 ### 단축키
 
@@ -68,10 +72,11 @@
 
 ## 데이터와 개인정보 보호
 
-- **외부 전송 범위 (별도 서버·분석·원격 측정 없음):**
+- **통신 대상**
   - **Claude Code**: `api.anthropic.com/api/oauth/usage`, `…/oauth/profile`
   - **Codex**: `chatgpt.com/backend-api/wham/usage`
   - **Antigravity (`agy`)**: Google Cloud Code (`loadCodeAssist`, `retrieveUserQuotaSummary`), `googleapis.com/oauth2/v3/userinfo`, 필요 시 로컬 `agy.exe` 조회
+  - 설정에서 새 버전을 확인할 때 `shrimpdev.win/downloads/token-usage/latest.json`을 조회합니다.
 - **토큰은 Rust 내부에서만 사용**: OAuth 토큰은 화면(WebView), 로그, 알림, 진단 정보에 포함되지 않으며, 진단 정보는 이메일과 사용자 경로를 마스킹합니다.
 - **계정 저장 기본 꺼짐**: 설정에서 켰을 때만 Windows DPAPI로 암호화해 `%LOCALAPPDATA%\kr.argos.tokenusage\accounts\`에 보관하며, 끄면 저장본을 삭제합니다.
 - **제거 시 데이터 위치**: 설정은 `%APPDATA%\kr.argos.tokenusage`, 저장된 로그인·복구 기록·WebView 데이터는 `%LOCALAPPDATA%\kr.argos.tokenusage`에 저장되며 NSIS 제거 프로그램에서 함께 정리할 수 있습니다.
@@ -83,23 +88,27 @@ Windows 환경에서 `.nvmrc`(Node.js 22.13+), `rust-toolchain.toml`(Rust MSVC �
 ```powershell
 npm ci
 npm run dev            # 개발 실행
-npm run build          # 릴리스 바이너리 + NSIS 설치 파일 (src-tauri/target/release/bundle/nsis/)
+npm run build          # WebView2 커스텀 설치 EXE + MSI (src-tauri/target/release/bundle/)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-windows-bundles.ps1
 ```
 
 전체 검증 명령 (합성 픽스처만 사용하며 실제 로그인이나 외부 네트워크 없이 실행됩니다):
 
 ```powershell
+npm run format:check
+cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 npm run typecheck
 npm run lint
 npm run test:ui
 npm run build:ui
+npm run test:layout -- .cache/shots/layout 360x408 dist
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 cargo test --locked --manifest-path src-tauri/Cargo.toml --release
 npm run test:desktop
 ```
 
-v0.3.0 검증 세트는 **Vitest UI 테스트 218건, Rust 테스트 293건, 격리된 WebView2 데스크톱 스모크 테스트**를 포함합니다.
+레이아웃 검사는 가상 계정으로 Edge에서 화면 배율, 테마, 긴 텍스트, 메뉴와 키보드 동작을 확인합니다. 데스크톱 검사는 별도 테스트 앱과 임시 프로필을 사용합니다.
 
 ## 문서
 

@@ -1,6 +1,9 @@
 // Provider detail page logic: expiry, per-account readings, confirmations and folders.
 import { describe, expect, it, vi } from "vitest";
-import { comparisonWindows, confirmationPhase, folderLabel, readingOf } from "@/components/provider-page";
+import { comparisonWindows } from "@/components/account-comparison";
+import { confirmationPhase } from "@/components/provider-page";
+import { folderLabel } from "@/components/provider-advanced";
+import { readingOf } from "./account-display";
 import { restoreDialogFocus } from "@/components/controls";
 import { isExpired } from "@/components/usage-row";
 import type { UsageWindow } from "./types";
@@ -62,8 +65,13 @@ describe("provider page", () => {
 });
 
 it("restores dialog focus to a usable opener or the current account", () => {
-  const focus = vi.fn(), fallback = { focus: vi.fn() } as unknown as HTMLElement;
-  for (const [isConnected, disabled] of [[false, false], [true, true], [true, false]]) {
+  const focus = vi.fn(),
+    fallback = { focus: vi.fn() } as unknown as HTMLElement;
+  for (const [isConnected, disabled] of [
+    [false, false],
+    [true, true],
+    [true, false],
+  ]) {
     restoreDialogFocus({ isConnected, matches: () => disabled, focus } as unknown as HTMLElement, fallback);
   }
   expect(focus).toHaveBeenCalledTimes(1);
@@ -71,6 +79,7 @@ it("restores dialog focus to a usable opener or the current account", () => {
 });
 
 it("compares the union of stable window IDs even when display labels match", () => {
-  const a = win("a", 20, { label: "5시간" }), b = win("b", 80, { label: "5시간" });
-  expect(comparisonWindows([a], [b, a]).map(w => w.id)).toEqual(["a", "b"]);
+  const a = win("a", 20, { label: "5시간" }),
+    b = win("b", 80, { label: "5시간" });
+  expect(comparisonWindows([a], [b, a]).map((w) => w.id)).toEqual(["a", "b"]);
 });

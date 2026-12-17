@@ -20,13 +20,18 @@ export interface Tone {
 /** Tone is driven by what is LEFT, not by what was used. */
 export function toneOf(remaining: number, thresholds?: AlertThresholds): Tone {
   const severity = quotaSeverity(remaining, thresholds);
-  if (severity === "critical") return { level: "critical", word: tr("criticalQuota"), symbol: "■", text: "text-critical" };
+  if (severity === "critical")
+    return { level: "critical", word: tr("criticalQuota"), symbol: "■", text: "text-critical" };
   if (severity === "warn") return { level: "serious", word: tr("low"), symbol: "▲", text: "text-serious" };
   if (remaining <= 50) return { level: "warn", word: tr("moderateQuota"), symbol: "◐", text: "text-warn" };
   return { level: "good", word: tr("healthyQuota"), symbol: "●", text: "text-good" };
 }
 
-export const SERVICE_NAME: Record<Provider, string> = { claude: "Claude Code", codex: "Codex", agy: "Antigravity" };
+export const SERVICE_NAME: Record<Provider, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  agy: "Antigravity",
+};
 
 /** What to run in a terminal to sign in again. */
 export const LOGIN_HINT: Record<Provider, MessageKey> = {
@@ -35,22 +40,35 @@ export const LOGIN_HINT: Record<Provider, MessageKey> = {
   agy: "agyLogin",
 };
 
-const PLAN: Record<string, string> = { max: "Max", pro: "Pro", plus: "Plus", team: "Team", enterprise: "Enterprise", free: "Free" };
+const PLAN: Record<string, string> = {
+  max: "Max",
+  pro: "Pro",
+  plus: "Plus",
+  team: "Team",
+  enterprise: "Enterprise",
+  free: "Free",
+};
 export const planName = (p: string) => PLAN[p.toLowerCase()] ?? p;
 
 /**
  * Overall state of one provider, in the order the user has to care about it:
  * signed out / unreadable login > lookup failed > values old > loading > numbers.
  */
-export type ProviderState = "notInstalled" | "missingPin" | "readOnly" | "loggedOut" | "authError" | "error" | "stale" | "loading" | "ok";
+export type ProviderState =
+  "notInstalled" | "missingPin" | "readOnly" | "loggedOut" | "authError" | "error" | "stale" | "loading" | "ok";
 
 export function missingPin(s: ProviderStatus): boolean {
-  return !!s.pinnedHome && !s.homes.some(h => h.pinned || h.id === s.pinnedHome);
+  return !!s.pinnedHome && !s.homes.some((h) => h.pinned || h.id === s.pinnedHome);
 }
 
 export function canSwitchAccounts(s: ProviderStatus): boolean {
-  return s.accountActions?.switch !== false && s.installed && !missingPin(s) && !s.recoveryPending
-    && (s.authState === "ok" || s.authState === "missing");
+  return (
+    s.accountActions?.switch !== false &&
+    s.installed &&
+    !missingPin(s) &&
+    !s.recoveryPending &&
+    (s.authState === "ok" || s.authState === "missing")
+  );
 }
 
 export interface ProviderSummary {
@@ -89,8 +107,9 @@ export function primaryWindow(p: Pick<ProviderStatus, "windows">, now: number): 
  */
 export function serviceStatus(p: ProviderStatus, now: number, thresholds?: AlertThresholds): Severity | null {
   const state = summarize(p, thresholds).state;
+  if (state === "error" && lookupDisabled(p)) return null;
   if (state === "error" || state === "authError" || state === "missingPin") return "crit";
-  if (p.windows.length && p.windows.every(w => isExpired(w, now))) return "crit";
+  if (p.windows.length && p.windows.every((w) => isExpired(w, now))) return "crit";
   if (state === "loggedOut") return "warn";
   const w = primaryWindow(p, now);
   return w ? severityOf(remainingOf(w.utilization), thresholds) : null;
@@ -104,19 +123,32 @@ export function summarize(s: ProviderStatus, thresholds?: AlertThresholds): Prov
   const windows = [...s.windows].sort((a, b) => remainingOf(a.utilization) - remainingOf(b.utilization));
   const lowest = windows[0] ?? null;
   const remaining = lowest ? remainingRounded(lowest) : null;
-  const switchable = canSwitchAccounts(s) ? s.accounts.filter((a) => !a.current && a.storageState === "ok").length : 0;
+  const switchable = canSwitchAccounts(s)
+    ? s.accounts.filter((a) => !a.current && a.storageState === "ok").length
+    : 0;
   const informationalOnly = s.error?.code === "cli_unavailable" && windows.length > 0;
   let state: ProviderState;
   if (missingPin(s)) state = "missingPin";
   else if (!s.installed) state = "notInstalled";
-  else if (s.authState === "ephemeral" || (s.authState === "missing" && s.accountActions?.switch === false && s.accountActions.save === false)) state = "readOnly";
+  else if (
+    s.authState === "ephemeral" ||
+    (s.authState === "missing" && s.accountActions?.switch === false && s.accountActions.save === false)
+  )
+    state = "readOnly";
   else if (s.authState === "missing") state = "loggedOut";
   else if (s.authState === "unreadable" || s.authState === "unidentified") state = "authError";
   else if ((s.error && !informationalOnly) || s.fetchState === "backoff") state = "error";
   else if (windows.some((w) => w.freshness !== "fresh")) state = "stale";
   else if (s.fetchState === "loading" && !windows.length) state = "loading";
   else state = "ok";
-  return { state, lowest, remaining, tone: lowest ? toneOf(remainingOf(lowest.utilization), thresholds) : null, windows, switchable };
+  return {
+    state,
+    lowest,
+    remaining,
+    tone: lowest ? toneOf(remainingOf(lowest.utilization), thresholds) : null,
+    windows,
+    switchable,
+  };
 }
 
 /** Shared wording for the home card, tab label and provider details. */
@@ -157,7 +189,8 @@ export function resetClock(iso: string | null, now: number): string {
   const clock = fmtClock(iso);
   const days = Math.round((startOfDay(t) - startOfDay(now)) / DAY_MS);
   if (days === 0) return clock;
-  if (days > 0 && days < 7) return `${new Date(t).toLocaleDateString(getLocale(), { weekday: "short" })} ${clock}`;
+  if (days > 0 && days < 7)
+    return `${new Date(t).toLocaleDateString(getLocale(), { weekday: "short" })} ${clock}`;
   return `${new Date(t).toLocaleDateString(getLocale(), { month: "numeric", day: "numeric" })} ${clock}`;
 }
 
@@ -187,7 +220,9 @@ export function readingClock(w: UsageWindow, fallback: string | null | undefined
 export function asOfLabel(p: ProviderStatus, now = Date.now()): string | null {
   const old = p.windows.filter((w) => w.freshness !== "fresh");
   if (!old.length || old.length !== p.windows.length) return null;
-  const times = old.map((w) => w.observedAt ?? p.lastSuccessAt).filter((t): t is string => !!t && Number.isFinite(Date.parse(t)));
+  const times = old
+    .map((w) => w.observedAt ?? p.lastSuccessAt)
+    .filter((t): t is string => !!t && Number.isFinite(Date.parse(t)));
   if (times.length !== old.length || new Set(times).size !== 1) return null;
   return tr("asOf", observationClock(times[0], now));
 }
@@ -198,7 +233,13 @@ export function noValueText(state: ProviderState): string {
 }
 
 /** Screen-reader name of a service row: "Claude Code, a@b.com, 5시간 52% 사용 15:10 리셋, 7일 26% 사용. 상세 보기". */
-export function serviceRowLabel(p: ProviderStatus, s: ProviderSummary, now: number, emptyText?: string, metric: DisplayMetric = "remaining"): string {
+export function serviceRowLabel(
+  p: ProviderStatus,
+  s: ProviderSummary,
+  now: number,
+  emptyText?: string,
+  metric: DisplayMetric = "remaining",
+): string {
   const parts = [p.label];
   const account = accountLine(p);
   if (account) parts.push(account);
@@ -214,12 +255,20 @@ export function serviceRowLabel(p: ProviderStatus, s: ProviderSummary, now: numb
       const clock = resetClock(w.resetsAt, now);
       const observed = asOf ? "" : readingClock(w, p.lastSuccessAt, now);
       const when = observed ? tr("asOfParenthesis", observed) : "";
-      parts.push(tr("windowUsageDetail", w.label, quotaText(w, metric), w.freshness === "stale" ? tr("staleSuffix", when) : when, clock ? tr("resetSuffix", clock) : ""));
+      parts.push(
+        tr(
+          "windowUsageDetail",
+          w.label,
+          quotaText(w, metric),
+          w.freshness === "stale" ? tr("staleSuffix", when) : when,
+          clock ? tr("resetSuffix", clock) : "",
+        ),
+      );
     }
     // Previous readings stay on screen after a failed lookup: say why they are not current.
     if (emptyText && (s.state === "error" || s.state === "authError")) parts.push(emptyText);
   } else {
-    parts.push(emptyText ?? (s.state === "readOnly" && p.accountActions?.reason || noValueText(s.state)));
+    parts.push(emptyText ?? ((s.state === "readOnly" && p.accountActions?.reason) || noValueText(s.state)));
   }
   return tr("viewDetails", parts.join(", "));
 }
@@ -229,23 +278,31 @@ export function lookupDisabled(p: ProviderStatus): boolean {
   return p.error?.code === "disabled" || p.error?.code === "live_disabled";
 }
 
-/** The refresh command addresses all services; the server may still forbid this one. */
+/** Keep the visible message focused. Provider pages have expandable sign-in steps. */
 export function lookupFeedback(p: ProviderStatus, now: number) {
   const waiting = p.retryAt !== null && Date.parse(p.retryAt) > now;
+  const login = p.error?.code === "expired" || p.error?.code === "auth";
+  if (login && !waiting) {
+    const message = p.error?.code === "expired" ? tr("signInExpired") : p.error?.message || tr("savedExpired");
+    return { waiting, message, canRetry: true, login: true };
+  }
   const parts = [p.error?.message ?? tr("lookupFailedHelp")];
-  if (p.windows.length && p.windows.every(w => isExpired(w, now))) parts.push(tr("expiredHelp"));
-  else if (p.windows.some(w => w.freshness === "stale")) parts.push(tr("staleHelp"));
+  if (p.windows.length && p.windows.every((w) => isExpired(w, now))) parts.push(tr("expiredHelp"));
+  else if (p.windows.some((w) => w.freshness === "stale")) parts.push(tr("staleHelp"));
   if (waiting) parts.push(tr("retryAfter", fmtResetAt(p.retryAt, now)));
   else if (p.error) {
     switch (p.error.code) {
-      case "auth":
-      case "expired": parts.push(tr(LOGIN_HINT[p.provider])); break;
-      case "forbidden": parts.push(tr("checkPermissions")); break;
-      case "unsupported": if (/API[ -]?(?:key|키|密钥|キー)/i.test(p.error.message)) parts.push(tr("subscriptionSignIn")); break;
+      case "forbidden":
+        parts.push(tr("checkPermissions"));
+        break;
+      case "unsupported":
+        if (/API[ -]?(?:key|키|密钥|キー)/i.test(p.error.message)) parts.push(tr("subscriptionSignIn"));
+        break;
     }
   }
-  const noManualRetry = p.error?.code === "unsupported"
-    || lookupDisabled(p)
-    || (p.error?.code === "cli_unavailable" && p.windows.length > 0);
-  return { waiting, message: parts.join(" · "), canRetry: !waiting && !noManualRetry };
+  const noManualRetry =
+    p.error?.code === "unsupported" ||
+    lookupDisabled(p) ||
+    (p.error?.code === "cli_unavailable" && p.windows.length > 0);
+  return { waiting, message: parts.join(" · "), canRetry: !waiting && !noManualRetry, login: false };
 }

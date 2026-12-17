@@ -1,5 +1,5 @@
 // Alert hysteresis, alert copy and stale-snapshot detection.
-import { footerText, refreshInProgress, refreshResult } from "@/components/dashboard";
+import { footerText, refreshInProgress, refreshResult } from "./refresh";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -14,28 +14,53 @@ beforeEach(() => applyLocale("ko"));
 
 describe("settings panel", () => {
   const settings: StatusData["settings"] = {
-    intervalSecs: 60, resetAlerts: true, overlayOpacity: 85, notifications: false,
-    readoutMode: "taskbar", language: "system", autostart: false, accountSaving: false,
+    intervalSecs: 60,
+    resetAlerts: true,
+    overlayOpacity: 85,
+    notifications: false,
+    readoutMode: "taskbar",
+    language: "system",
+    autostart: false,
+    accountSaving: false,
   };
   const base: StatusData = {
-    locale: "ko", revision: 1, generatedAt: "2026-01-01T00:00:00Z", settings,
-    widget: { code: "shown", message: "" }, notificationError: null, notices: [], providers: [],
+    locale: "ko",
+    revision: 1,
+    generatedAt: "2026-01-01T00:00:00Z",
+    settings,
+    widget: { code: "shown", message: "" },
+    notificationError: null,
+    notices: [],
+    providers: [],
   };
   const actions: SettingsActions = {
-    pending: () => false, setInterval: vi.fn(), setResetAlerts: vi.fn(), setOverlayOpacity: vi.fn(),
-    resetOverlayPosition: vi.fn(), setLanguage: vi.fn(), setAutostart: vi.fn(), setNotifications: vi.fn(),
-    testNotification: vi.fn(), setReadoutMode: vi.fn(), setSaving: vi.fn(),
+    pending: () => false,
+    setInterval: vi.fn(),
+    setResetAlerts: vi.fn(),
+    setOverlayOpacity: vi.fn(),
+    resetOverlayPosition: vi.fn(),
+    setLanguage: vi.fn(),
+    setAutostart: vi.fn(),
+    setNotifications: vi.fn(),
+    testNotification: vi.fn(),
+    setReadoutMode: vi.fn(),
+    setSaving: vi.fn(),
   };
   function render(overrides: Partial<StatusData>) {
     return renderToStaticMarkup(createElement(SettingsPanel, { data: { ...base, ...overrides }, actions }));
   }
 
   it("exposes monitor, opacity and position when a requested taskbar falls back to overlay", () => {
-    const html = render({ widget: { code: "shown", surface: "overlay", message: "" },
-      monitors: [{ index: 3, name: "Display A", primary: true }] });
-    for (const id of ["overlay-opacity", "overlay-monitor", "reset-overlay-position"]) expect(html).toContain('id="' + id + '"');
+    const html = render({
+      widget: { code: "shown", surface: "overlay", message: "" },
+      monitors: [{ index: 3, name: "Display A", primary: true }],
+    });
+    for (const id of ["overlay-opacity", "overlay-monitor", "reset-overlay-position"])
+      expect(html).toContain('id="' + id + '"');
     expect(html).toContain("Display A (기본)");
-    expect(render({ widget: { code: "shown", surface: "taskbar", message: "" } })).not.toContain('id="overlay-opacity"');
+    expect(render({ widget: { code: "shown", surface: "taskbar", message: "" } })).not.toContain(
+      'id="overlay-opacity"',
+    );
   });
 
   it("keeps the final visible service and explains reset-only Windows notifications", () => {
@@ -51,7 +76,9 @@ describe("settings panel", () => {
     vi.useFakeTimers();
     try {
       const window = createUndoWindow();
-      const changed = vi.fn(), reset = vi.fn(), revert = vi.fn();
+      const changed = vi.fn(),
+        reset = vi.fn(),
+        revert = vi.fn();
       const off = window.subscribe(changed);
       window.start(revert, reset);
       vi.advanceTimersByTime(4999);
@@ -73,7 +100,7 @@ describe("settings panel", () => {
     }
   });
 
-  it.each([4999, 5000])("flush waits for one native reset when quitting at %d ms", async elapsed => {
+  it.each([4999, 5000])("flush waits for one native reset when quitting at %d ms", async (elapsed) => {
     vi.useFakeTimers();
     try {
       const undo = createUndoWindow();
@@ -83,7 +110,9 @@ describe("settings panel", () => {
       undo.start(vi.fn(), reset);
       vi.advanceTimersByTime(elapsed);
       const result = undo.flush();
-      const leaving = result.then(ok => { if (ok) quit(); });
+      const leaving = result.then((ok) => {
+        if (ok) quit();
+      });
       expect(undo.flush()).toBe(result);
       vi.advanceTimersByTime(5000);
       expect(reset).toHaveBeenCalledOnce();
@@ -108,15 +137,45 @@ describe("settings panel", () => {
   });
 });
 
-function windowOf(used: number, freshness: UsageWindow["freshness"] = "fresh", resetsAt: string | null = null): UsageWindow {
-  return { id: "five_hour", label: "5시간", utilization: used, resetsAt, windowMinutes: 300, source: "live", freshness };
+function windowOf(
+  used: number,
+  freshness: UsageWindow["freshness"] = "fresh",
+  resetsAt: string | null = null,
+): UsageWindow {
+  return {
+    id: "five_hour",
+    label: "5시간",
+    utilization: used,
+    resetsAt,
+    windowMinutes: 300,
+    source: "live",
+    freshness,
+  };
 }
 function providerOf(account: string | null, windows: UsageWindow[]): ProviderStatus {
   return {
-    provider: "claude", label: "Claude Code", installed: true, authenticated: true, authState: "ok", authError: null,
-    activeAccountId: account, account: account ? { email: `${account}@x.com` } : null, windows, fetchState: "idle", lastAttemptAt: null,
-    lastSuccessAt: null, retryAt: null, error: null, storageError: null, recoveryPending: false, home: null, homes: [],
-    accounts: [], taskbar: true, taskbarWindow: null, taskbarWindowMissing: false,
+    provider: "claude",
+    label: "Claude Code",
+    installed: true,
+    authenticated: true,
+    authState: "ok",
+    authError: null,
+    activeAccountId: account,
+    account: account ? { email: `${account}@x.com` } : null,
+    windows,
+    fetchState: "idle",
+    lastAttemptAt: null,
+    lastSuccessAt: null,
+    retryAt: null,
+    error: null,
+    storageError: null,
+    recoveryPending: false,
+    home: null,
+    homes: [],
+    accounts: [],
+    taskbar: true,
+    taskbarWindow: null,
+    taskbarWindowMissing: false,
   };
 }
 
@@ -129,7 +188,9 @@ describe("alert hysteresis", () => {
     const successor = { ...old, id: "scope-a", legacyIds: [old.id] };
     const check = (windows: UsageWindow[], account = "a") => {
       const providers = [providerOf(account, windows)];
-      return visibleAlerts(collectAlerts(providers), reconcile(dismissedWarn, providers)).map(a => a.key.split("\u001f").pop());
+      return visibleAlerts(collectAlerts(providers), reconcile(dismissedWarn, providers)).map((a) =>
+        a.key.split("\u001f").pop(),
+      );
     };
     expect(check([successor])).toEqual([]);
     expect(check([successor], "b")).toEqual(["scope-a"]);
@@ -146,13 +207,27 @@ describe("alert hysteresis", () => {
 
   it("rearms only after crossing a confirmed absolute cycle", () => {
     const end = Date.parse("2026-01-01T12:00:00Z");
-    const snapshot = (offset: number, observed: number, absolute = true) => [providerOf("a", [{ ...windowOf(98), resetsAt: new Date(end+offset).toISOString(),
-      cycleEnd: absolute ? new Date(end+offset).toISOString() : null, observedAt: new Date(end+observed).toISOString() }])];
+    const snapshot = (offset: number, observed: number, absolute = true) => [
+      providerOf("a", [
+        {
+          ...windowOf(98),
+          resetsAt: new Date(end + offset).toISOString(),
+          cycleEnd: absolute ? new Date(end + offset).toISOString() : null,
+          observedAt: new Date(end + observed).toISOString(),
+        },
+      ]),
+    ];
     const hidden = dismiss({}, collectAlerts(snapshot(0, -5_000)));
-    expect(visibleAlerts(collectAlerts(snapshot(10_000, 1)), reconcile(hidden, snapshot(10_000, 1)))).toHaveLength(0);
+    expect(
+      visibleAlerts(collectAlerts(snapshot(10_000, 1)), reconcile(hidden, snapshot(10_000, 1))),
+    ).toHaveLength(0);
     expect(reconcile(hidden, snapshot(300_000, 1, false))).toBe(hidden);
     const nextCycle = snapshot(300_000, 1);
-    const provisional = nextCycle.map(p => ({ ...p, activeAccountId: null, commandSource: { home: "fixture", activeAccountId: "a" } }));
+    const provisional = nextCycle.map((p) => ({
+      ...p,
+      activeAccountId: null,
+      commandSource: { home: "fixture", activeAccountId: "a" },
+    }));
     expect(collectAlerts(provisional)).toEqual([]);
     expect(reconcile(hidden, provisional)).toBe(hidden);
     const rearmed = reconcile(hidden, nextCycle);
@@ -161,8 +236,15 @@ describe("alert hysteresis", () => {
   });
 
   it("tracks an extended cycle across its original end and ignores late observations", () => {
-    const sample = (minute: number, end: number) => [providerOf("a", [{ ...windowOf(98),
-      observedAt: new Date(minute * 60000).toISOString(), cycleEnd: new Date(end * 60000).toISOString() }])];
+    const sample = (minute: number, end: number) => [
+      providerOf("a", [
+        {
+          ...windowOf(98),
+          observedAt: new Date(minute * 60000).toISOString(),
+          cycleEnd: new Date(end * 60000).toISOString(),
+        },
+      ]),
+    ];
     let hidden = dismiss({}, collectAlerts(sample(690, 720)));
     for (const reading of [sample(705, 780), sample(700, 720), sample(721, 780)]) {
       hidden = reconcile(hidden, reading);
@@ -173,8 +255,15 @@ describe("alert hysteresis", () => {
 
   it("learns the first absolute cycle for legacy and newly dismissed warnings without repeating either", () => {
     const key = collectAlerts(warnAt(98))[0]!.key;
-    const observed = (hour: number, end: number) => [providerOf("a", [{ ...windowOf(98),
-      observedAt: new Date(hour * 3600000).toISOString(), cycleEnd: new Date(end * 3600000).toISOString() }])];
+    const observed = (hour: number, end: number) => [
+      providerOf("a", [
+        {
+          ...windowOf(98),
+          observedAt: new Date(hour * 3600000).toISOString(),
+          cycleEnd: new Date(end * 3600000).toISOString(),
+        },
+      ]),
+    ];
     for (const old of [{ [key]: "critical" as const }, dismiss({}, collectAlerts(warnAt(98)))]) {
       const learned = reconcile(old, observed(11, 12));
       expect(visibleAlerts(collectAlerts(observed(11, 12)), learned)).toEqual([]);
@@ -226,27 +315,63 @@ describe("dashboard footer text and manual refresh outcome", () => {
     expect(footerText("13:00", "1분마다", false, true, null)).toBe("확인 중…");
     expect(footerText("13:00", "1분마다", true, true, null)).toBe("확인 중…");
     expect(footerText("13:00", "1분마다", true, true, { ok: true, text: "새로고침 완료" })).toBe("확인 중…");
-    expect(footerText("13:00", "1분마다", false, false, { ok: true, text: "새로고침 완료" })).toBe("✓ 새로고침 완료");
-    expect(footerText("13:00", "1분마다", true, false, { ok: false, text: "새로고침 실패 · 알림에서 확인" })).toBe("새로고침 실패 · 알림에서 확인");
+    expect(footerText("13:00", "1분마다", false, false, { ok: true, text: "새로고침 완료" })).toBe(
+      "✓ 새로고침 완료",
+    );
+    expect(
+      footerText("13:00", "1분마다", true, false, { ok: false, text: "새로고침 실패 · 알림에서 확인" }),
+    ).toBe("새로고침 실패 · 알림에서 확인");
   });
 
-  it("summarizes manual refresh outcomes while ignoring intentionally disabled lookups", () => {
-    const snap = (providers: ProviderStatus[]) => ({ providers } as StatusData);
-    expect(refreshResult(snap([providerOf("a", [windowOf(20)])]), null)).toEqual({ ok: true, text: "새로고침 완료" });
-    expect(refreshResult(snap([providerOf("a", [windowOf(20)])]), "IPC 오류")).toEqual({ ok: false, text: "새로고침 실패 · 알림에서 확인" });
+  it("reports failures separately from skipped lookups and never calls a skipped batch successful", () => {
+    const snap = (providers: ProviderStatus[]) => ({ providers }) as StatusData;
+    expect(refreshResult(snap([providerOf("a", [windowOf(20)])]), null)).toEqual({
+      ok: true,
+      text: "새로고침 완료",
+    });
+    expect(refreshResult(snap([providerOf("a", [windowOf(20)])]), "IPC 오류")).toEqual({
+      ok: false,
+      text: "새로고침 실패 · 알림에서 확인",
+    });
     expect(
       refreshResult(
         snap([
-          { ...providerOf("a", []), error: { code: "network", message: "연결 실패", retryable: true, retryAfter: null } },
-          { ...providerOf("b", []), error: { code: "disabled", message: "조회 꺼짐", retryable: false, retryAfter: null } },
-          { ...providerOf("c", []), error: { code: "live_disabled", message: "실시간 조회 꺼짐", retryable: false, retryAfter: null } },
+          {
+            ...providerOf("a", []),
+            error: { code: "network", message: "연결 실패", retryable: true, retryAfter: null },
+          },
+          {
+            ...providerOf("b", []),
+            error: { code: "disabled", message: "조회 꺼짐", retryable: false, retryAfter: null },
+          },
+          {
+            ...providerOf("c", []),
+            error: { code: "live_disabled", message: "실시간 조회 꺼짐", retryable: false, retryAfter: null },
+          },
         ]),
         null,
       ),
     ).toEqual({ ok: false, text: "조회 실패 1개 · 알림에서 확인" });
     expect(
       refreshResult(
-        snap([{ ...providerOf("a", []), error: { code: "live_disabled", message: "실시간 조회 꺼짐", retryable: false, retryAfter: null } }]),
+        snap([
+          {
+            ...providerOf("a", []),
+            error: { code: "live_disabled", message: "실시간 조회 꺼짐", retryable: false, retryAfter: null },
+          },
+        ]),
+        null,
+      ),
+    ).toEqual({ ok: false, text: "조회할 서비스가 없습니다." });
+    expect(
+      refreshResult(
+        snap([
+          providerOf("live", [windowOf(20)]),
+          {
+            ...providerOf("disabled", []),
+            error: { code: "disabled", message: "조회 꺼짐", retryable: false, retryAfter: null },
+          },
+        ]),
         null,
       ),
     ).toEqual({ ok: true, text: "새로고침 완료" });
@@ -256,6 +381,8 @@ describe("dashboard footer text and manual refresh outcome", () => {
 it("labels snapshot time separately and surfaces a stalled loading snapshot", () => {
   const data = { providers: [{ ...providerOf("a", []), fetchState: "loading" }] } as StatusData;
   expect(footerText("13:00", "5분마다", false, false, null)).toBe("상태 13:00 · 5분마다 자동 조회");
-  expect(footerText("13:00", "5분마다", true, refreshInProgress(data, true, false), null)).toContain("수신 지연");
+  expect(footerText("13:00", "5분마다", true, refreshInProgress(data, true, false), null)).toContain(
+    "수신 지연",
+  );
   expect(refreshInProgress(data, true, true)).toBe(true);
 });

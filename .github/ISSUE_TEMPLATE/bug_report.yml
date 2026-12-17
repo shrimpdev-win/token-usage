@@ -6,7 +6,7 @@ body:
     attributes:
       label: 사용 환경 / Environment
       description: Token Usage 버전, Windows 버전, 관련 서비스(Claude Code / Codex / Antigravity)를 적어주세요. / Include your Token Usage version, Windows version, and provider(s).
-      placeholder: Token Usage 0.3.0, Windows 11, Claude Code / Codex
+      placeholder: Token Usage 0.4.0, Windows 11, Claude Code / Codex
     validations:
       required: true
   - type: textarea

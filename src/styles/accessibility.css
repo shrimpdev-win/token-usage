@@ -1,0 +1,129 @@
+@media (forced-colors: active) {
+  .rail,
+  .topbar {
+    border-color: CanvasText;
+  }
+  .rail-btn[aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .rail-dot,
+  .rail-info-dot {
+    forced-color-adjust: none;
+    background: CanvasText;
+    box-shadow: none;
+  }
+  .rail-badge {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border: 1px solid Canvas;
+  }
+  .brand-logo {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+  .agy-logo {
+    background: CanvasText;
+    mask: url("/brands/agy.png") center / contain no-repeat;
+    forced-color-adjust: none;
+  }
+  .panel-scroll {
+    box-shadow: none;
+  }
+  .card,
+  .service-strip,
+  .hero-card,
+  .quota-grid,
+  .account-dialog,
+  .badge,
+  .seg,
+  .icon-btn,
+  .mode-chip,
+  .ob-row,
+  .error-inline {
+    border: 1px solid CanvasText;
+  }
+  .service-strip:hover {
+    border-color: Highlight;
+  }
+  .bar-track {
+    forced-color-adjust: none;
+    background: Canvas;
+    outline: 1px solid GrayText;
+  }
+  .bar-fill,
+  .bar-fill.good,
+  .bar-fill.warn,
+  .bar-fill.crit {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  .bar-fill.stale {
+    background: repeating-linear-gradient(135deg, Highlight 0 3px, transparent 3px 6px);
+  }
+  .seg-btn[aria-checked="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .switch-track {
+    forced-color-adjust: none;
+    background: Canvas;
+    border-color: ButtonText;
+  }
+  .switch-thumb {
+    background: ButtonText;
+    box-shadow: none;
+  }
+  [aria-checked="true"] > .switch-track,
+  [aria-checked="true"] .ob-switch .switch-track {
+    background: Highlight;
+    border-color: Highlight;
+  }
+  [aria-checked="true"] > .switch-track > .switch-thumb,
+  [aria-checked="true"] .ob-switch .switch-thumb {
+    background: HighlightText;
+  }
+  button[data-variant="danger"] {
+    border: 3px double ButtonText;
+  }
+  button[data-variant="accent"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .strip-main:focus-visible::after {
+    outline-color: Highlight;
+  }
+  .account-actions .switch-btn,
+  .action,
+  .field,
+  .error-action {
+    border: 1px solid ButtonText;
+  }
+  select::picker(select) {
+    appearance: auto;
+  }
+  select {
+    appearance: auto;
+    background-image: none;
+    padding-right: 8px !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin,
+  .dialog-in,
+  .canvas-inner,
+  .topbar-result {
+    animation: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

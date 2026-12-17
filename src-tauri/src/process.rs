@@ -42,13 +42,19 @@ fn resume_initial_thread(pid: u32) -> Result<(), RunError> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
         Foundation::{GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
-        System::{Diagnostics::ToolHelp::*, Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME}},
+        System::{
+            Diagnostics::ToolHelp::*,
+            Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+        },
     };
     unsafe {
         let raw = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        if raw == INVALID_HANDLE_VALUE { return Err(RunError::Failed); }
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(RunError::Failed);
+        }
         let snapshot = OwnedHandle::from_raw_handle(raw);
-        const MIN_THREAD_ENTRY_SIZE: u32 = (std::mem::offset_of!(THREADENTRY32, th32OwnerProcessID) + std::mem::size_of::<u32>()) as u32;
+        const MIN_THREAD_ENTRY_SIZE: u32 =
+            (std::mem::offset_of!(THREADENTRY32, th32OwnerProcessID) + std::mem::size_of::<u32>()) as u32;
         let mut entry: THREADENTRY32 = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
         let mut ok = Thread32First(snapshot.as_raw_handle(), &mut entry);
@@ -60,13 +66,17 @@ fn resume_initial_thread(pid: u32) -> Result<(), RunError> {
             entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
             ok = Thread32Next(snapshot.as_raw_handle(), &mut entry);
         }
-        if GetLastError() != ERROR_NO_MORE_FILES { return Err(RunError::Failed); }
+        if GetLastError() != ERROR_NO_MORE_FILES {
+            return Err(RunError::Failed);
+        }
         // Security software may add threads or elevate the initial suspend count (>1).
         // Resume suspended threads until they run (capped to avoid infinite loops).
         let mut resumed = false;
         for tid in tids {
             let raw = OpenThread(THREAD_SUSPEND_RESUME, 0, tid);
-            if raw.is_null() { continue; }
+            if raw.is_null() {
+                continue;
+            }
             let thread = OwnedHandle::from_raw_handle(raw);
             for _ in 0..16 {
                 let prev = ResumeThread(thread.as_raw_handle());
@@ -79,28 +89,56 @@ fn resume_initial_thread(pid: u32) -> Result<(), RunError> {
                 }
             }
         }
-        if !resumed { return Err(RunError::Failed); }
+        if !resumed {
+            return Err(RunError::Failed);
+        }
     }
     Ok(())
 }
 
 #[cfg(windows)]
-fn wait_until(handles: &[windows_sys::Win32::Foundation::HANDLE], deadline: Instant) -> Result<usize, RunError> {
-    use windows_sys::Win32::{Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT}, System::Threading::WaitForMultipleObjects};
-    let wait_ms = deadline.saturating_duration_since(Instant::now()).as_nanos().div_ceil(1_000_000).min(u128::from(u32::MAX - 1)) as u32;
+fn wait_until(
+    handles: &[windows_sys::Win32::Foundation::HANDLE],
+    deadline: Instant,
+) -> Result<usize, RunError> {
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::WaitForMultipleObjects,
+    };
+    let wait_ms = deadline
+        .saturating_duration_since(Instant::now())
+        .as_nanos()
+        .div_ceil(1_000_000)
+        .min(u128::from(u32::MAX - 1)) as u32;
     let result = unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, wait_ms) };
-    if result == WAIT_TIMEOUT { return Err(RunError::Timeout); }
+    if result == WAIT_TIMEOUT {
+        return Err(RunError::Timeout);
+    }
     let index = result.wrapping_sub(WAIT_OBJECT_0) as usize;
-    if index < handles.len() { Ok(index) } else { Err(RunError::Failed) }
+    if index < handles.len() {
+        Ok(index)
+    } else {
+        Err(RunError::Failed)
+    }
 }
 
-pub fn run(executable: &Path, args: &[&str], directory: &Path, timeout: Duration) -> Result<String, RunError> {
+pub fn run(
+    executable: &Path,
+    args: &[&str],
+    directory: &Path,
+    timeout: Duration,
+) -> Result<String, RunError> {
     if timeout.is_zero() {
         return Err(RunError::Timeout);
     }
     let deadline = Instant::now() + timeout;
     let mut command = Command::new(executable);
-    command.args(args).current_dir(directory).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command
+        .args(args)
+        .current_dir(directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -125,8 +163,12 @@ pub fn run(executable: &Path, args: &[&str], directory: &Path, timeout: Duration
         }
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if SetInformationJobObject(owned.job, JobObjectExtendedLimitInformation, (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), std::mem::size_of_val(&info) as u32)
-            == 0
+        if SetInformationJobObject(
+            owned.job,
+            JobObjectExtendedLimitInformation,
+            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&info) as u32,
+        ) == 0
             || AssignProcessToJobObject(owned.job, owned.child.as_raw_handle()) == 0
         {
             return Err(RunError::Failed);
@@ -136,8 +178,13 @@ pub fn run(executable: &Path, args: &[&str], directory: &Path, timeout: Duration
     let stdout = owned.child.stdout.take().ok_or(RunError::Output)?;
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        stdout.take(MAX_OUTPUT + 1).read_to_end(&mut bytes).map_err(|_| RunError::Output)?;
-        if bytes.len() as u64 > MAX_OUTPUT { return Err(RunError::Output); }
+        stdout
+            .take(MAX_OUTPUT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| RunError::Output)?;
+        if bytes.len() as u64 > MAX_OUTPUT {
+            return Err(RunError::Output);
+        }
         String::from_utf8(bytes).map_err(|_| RunError::Output)
     });
     #[cfg(windows)]
@@ -146,16 +193,25 @@ pub fn run(executable: &Path, args: &[&str], directory: &Path, timeout: Duration
         let pipe = reader.as_raw_handle();
         let root = owned.child.as_raw_handle();
         if wait_until(&[pipe, root], deadline)? == 1 {
-            if !owned.child.wait().map_err(|_| RunError::Failed)?.success() { return Err(RunError::Failed); }
+            if !owned.child.wait().map_err(|_| RunError::Failed)?.success() {
+                return Err(RunError::Failed);
+            }
             wait_until(&[pipe], deadline)?;
         }
     }
     #[cfg(not(windows))]
     while !reader.is_finished() {
-        if owned.child.try_wait().map_err(|_| RunError::Failed)?.is_some_and(|status| !status.success()) {
+        if owned
+            .child
+            .try_wait()
+            .map_err(|_| RunError::Failed)?
+            .is_some_and(|status| !status.success())
+        {
             return Err(RunError::Failed);
         }
-        if Instant::now() >= deadline { return Err(RunError::Timeout); }
+        if Instant::now() >= deadline {
+            return Err(RunError::Timeout);
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
     let output = reader.join().map_err(|_| RunError::Output)??;
@@ -166,10 +222,16 @@ pub fn run(executable: &Path, args: &[&str], directory: &Path, timeout: Duration
     }
     #[cfg(not(windows))]
     while owned.child.try_wait().map_err(|_| RunError::Failed)?.is_none() {
-        if Instant::now() >= deadline { return Err(RunError::Timeout); }
+        if Instant::now() >= deadline {
+            return Err(RunError::Timeout);
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
-    if owned.child.wait().map_err(|_| RunError::Failed)?.success() { Ok(output) } else { Err(RunError::Failed) }
+    if owned.child.wait().map_err(|_| RunError::Failed)?.success() {
+        Ok(output)
+    } else {
+        Err(RunError::Failed)
+    }
 }
 
 /// Check if any executable with one of the given names (case-insensitive) is currently running.
@@ -177,7 +239,9 @@ pub fn run(executable: &Path, args: &[&str], directory: &Path, timeout: Duration
 pub fn is_any_running(names: &[&str]) -> bool {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
-        System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        },
     };
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -189,7 +253,11 @@ pub fn is_any_running(names: &[&str]) -> bool {
         let mut found = false;
         let mut ok = Process32FirstW(snap, &mut entry) != 0;
         while ok {
-            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
             let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
             if names.iter().any(|n| exe.eq_ignore_ascii_case(n)) {
                 found = true;

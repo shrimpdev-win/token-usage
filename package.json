@@ -1,8 +1,8 @@
 {
   "name": "token-usage",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "Windows tray app: remaining plan limits and CLI account switching for Claude Code, Codex CLI and Antigravity CLI (agy)",
+  "description": "Track plan limits and switch Claude Code, Codex and Antigravity CLI accounts from the Windows taskbar.",
   "license": "GPL-3.0-only",
   "author": "shrimpdev-win <shrimpdev001@gmail.com>",
   "homepage": "https://shrimpdev.win/en/programs/token-usage/",
@@ -15,6 +15,7 @@
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
+    "postbuild": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-setup.ps1",
     "dev:ui": "vite",
     "build:ui": "tsc --noEmit && vite build",
     "tauri": "tauri",
@@ -23,7 +24,9 @@
     "test": "cargo test --manifest-path src-tauri/Cargo.toml",
     "test:desktop": "node scripts/desktop-smoke.mjs",
     "test:layout": "node scripts/check-flyout.mjs",
-    "test:ui": "vitest run"
+    "test:ui": "vitest run --dir src",
+    "format": "prettier --write src scripts installer/src/wizard.js installer/src/wizard.css vite.config.ts eslint.config.mjs index.html",
+    "format:check": "prettier --check src scripts installer/src/wizard.js installer/src/wizard.css vite.config.ts eslint.config.mjs index.html"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.1",
@@ -40,6 +43,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "eslint": "^9",
     "eslint-plugin-react-hooks": "^7",
+    "prettier": "3.9.10",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8",

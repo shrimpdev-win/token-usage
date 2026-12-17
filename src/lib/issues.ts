@@ -15,7 +15,15 @@ import type { RestoredNotice } from "./alert-storage";
 import { fmtRelative } from "./format";
 import { awaitingAgyIdentity } from "./saved-logins";
 import type { Provider, StatusData } from "./types";
-import { canSwitchAccounts, LOGIN_HINT, SERVICE_NAME, lookupDisabled, lookupFeedback, stateWord, summarize } from "./view";
+import {
+  canSwitchAccounts,
+  LOGIN_HINT,
+  SERVICE_NAME,
+  lookupDisabled,
+  lookupFeedback,
+  stateWord,
+  summarize,
+} from "./view";
 
 export type IssueSeverity = "critical" | "caution" | "info";
 
@@ -68,12 +76,26 @@ const RANK: Record<IssueSeverity, number> = { critical: 0, caution: 1, info: 2 }
 
 /** Readable command names, so a failure says which action it belongs to. */
 export const COMMAND_LABELS: Record<string, MessageKey> = {
-  displayMetric: "settingsMetric", theme: "interfaceTheme", thresholds: "alertsSetting",
-  allowAgyCli: "allowAgyFallback", shortcut: "globalHotkey", overlayMonitor: "monitorLabel",
-  updates: "checkUpdateVersion", leftovers: "deleteLeftovers", quit: "quitApplication",
-  checkSaved: "checkAllSaved", discard: "discardRecoveryAction", alias: "accountAliasField", folder: "dataFolder",
-  options: "settings", login: "loginTerminal", windowPinned: "pinWindow", close: "closeWindow",
-  resetAlerts: "resetAlerts", overlayOpacity: "overlayOpacity", overlayPosition: "overlayPosition",
+  displayMetric: "settingsMetric",
+  theme: "interfaceTheme",
+  thresholds: "alertsSetting",
+  allowAgyCli: "allowAgyFallback",
+  shortcut: "globalHotkey",
+  overlayMonitor: "monitorLabel",
+  updates: "checkUpdateVersion",
+  leftovers: "deleteLeftovers",
+  quit: "quitApplication",
+  checkSaved: "checkAllSaved",
+  discard: "discardRecoveryAction",
+  alias: "accountAliasField",
+  folder: "dataFolder",
+  options: "settings",
+  login: "loginTerminal",
+  windowPinned: "pinWindow",
+  close: "closeWindow",
+  resetAlerts: "resetAlerts",
+  overlayOpacity: "overlayOpacity",
+  overlayPosition: "overlayPosition",
   language: "changeLanguage",
   refresh: "refresh",
   saving: "savingSetting",
@@ -91,10 +113,50 @@ export const COMMAND_LABELS: Record<string, MessageKey> = {
   notices: "dismissNotifications",
 };
 
-const SETTINGS_COMMANDS = new Set(["resetAlerts", "overlayOpacity", "overlayPosition", "language", "saving", "interval", "autostart", "notifications", "testNotification", "widget", "displayMetric", "theme", "thresholds", "allowAgyCli", "shortcut", "overlayMonitor", "updates", "leftovers", "quit"]);
-const PROVIDER_COMMANDS = new Set(["switch", "remove", "recover", "taskbar", "window", "pin", "checkSaved", "discard", "alias", "folder", "login", "options"]);
+const SETTINGS_COMMANDS = new Set([
+  "resetAlerts",
+  "overlayOpacity",
+  "overlayPosition",
+  "language",
+  "saving",
+  "interval",
+  "autostart",
+  "notifications",
+  "testNotification",
+  "widget",
+  "displayMetric",
+  "theme",
+  "thresholds",
+  "allowAgyCli",
+  "shortcut",
+  "overlayMonitor",
+  "updates",
+  "leftovers",
+  "quit",
+]);
+const PROVIDER_COMMANDS = new Set([
+  "switch",
+  "remove",
+  "recover",
+  "taskbar",
+  "window",
+  "pin",
+  "checkSaved",
+  "discard",
+  "alias",
+  "folder",
+  "login",
+  "options",
+]);
 const SEVERE_COMMANDS = new Set(["switch", "remove", "recover", "saving"]);
-export const WIDGET_PROBLEMS = new Set(["no_space", "create_failed", "no_taskbar", "vertical", "unsupported", "overlay_failed"]);
+export const WIDGET_PROBLEMS = new Set([
+  "no_space",
+  "create_failed",
+  "no_taskbar",
+  "vertical",
+  "unsupported",
+  "overlay_failed",
+]);
 
 const PROVIDERS = new Set<string>(["claude", "codex", "agy"]);
 const isProvider = (v: string | undefined): v is Provider => v != null && PROVIDERS.has(v);
@@ -103,7 +165,9 @@ const isProvider = (v: string | undefined): v is Provider => v != null && PROVID
 export function commandTitle(key: string): string {
   const [cmd = key, target] = key.split(":");
   const label = tr(COMMAND_LABELS[cmd] ?? "action");
-  return isProvider(target) ? tr("providerActionFailed", SERVICE_NAME[target], label) : tr("actionFailed", label);
+  return isProvider(target)
+    ? tr("providerActionFailed", SERVICE_NAME[target], label)
+    : tr("actionFailed", label);
 }
 
 const toMs = (iso: string | null | undefined) => {
@@ -111,8 +175,16 @@ const toMs = (iso: string | null | undefined) => {
   return Number.isFinite(t) ? t : 0;
 };
 
-const open = (provider: Provider, label: string, section?: "accounts"): IssueAction => ({ kind: "open", label, route: { name: "provider", provider, ...(section && { section }) } });
-const settingsAction = (): IssueAction => ({ kind: "open", label: tr("openSettings"), route: { name: "settings" } });
+const open = (provider: Provider, label: string, section?: "accounts"): IssueAction => ({
+  kind: "open",
+  label,
+  route: { name: "provider", provider, ...(section && { section }) },
+});
+const settingsAction = (): IssueAction => ({
+  kind: "open",
+  label: tr("openSettings"),
+  route: { name: "settings" },
+});
 
 /** Every issue, hidden ones included (before `hidden` / limit dismissals are applied to states). */
 export function rawIssues({ data, failures, dismissedAlerts, now, restoredNotices = [] }: IssueInput): Issue[] {
@@ -148,20 +220,40 @@ export function rawIssues({ data, failures, dismissedAlerts, now, restoredNotice
     // Same time for every snapshot issue, so their order never jumps between polls.
     const at = snapshotAt;
     const state = (what: string, issue: Omit<Issue, "id" | "provider" | "dismissable" | "dismiss" | "at">) =>
-      out.push({ id: `state:${p.provider}:${what}`, provider: p.provider, dismissable: true, dismiss: { kind: "state" }, at, ...issue,
-        signature: JSON.stringify([p.issueAccount ?? p.activeAccountId, p.issueHome ?? p.home ?? p.pinnedHome ?? null, issue.signature]) });
+      out.push({
+        id: `state:${p.provider}:${what}`,
+        provider: p.provider,
+        dismissable: true,
+        dismiss: { kind: "state" },
+        at,
+        ...issue,
+        signature: JSON.stringify([
+          p.issueAccount ?? p.activeAccountId,
+          p.issueHome ?? p.home ?? p.pinnedHome ?? null,
+          issue.signature,
+        ]),
+      });
 
-    if (p.resetAlertsPaused && (!p.error || (!p.error.retryable && ["expired", "auth"].includes(p.error.code)))) {
+    if (
+      p.resetAlertsPaused &&
+      (!p.error || (!p.error.retryable && ["expired", "auth"].includes(p.error.code)))
+    ) {
       state("reset-paused", {
-        severity: "caution", title: tr("resetPausedTitle", name), message: tr("resetPausedMessage"),
-        action: { kind: "login", provider: p.provider, label: tr("loginAgainTerminal") }, signature: "reset-paused",
+        severity: "caution",
+        title: tr("resetPausedTitle", name),
+        message: tr("resetPausedMessage"),
+        action: { kind: "login", provider: p.provider, label: tr("loginAgainTerminal") },
+        signature: "reset-paused",
       });
     }
     if (p.recoveryPending) {
       const err = failures.find((f) => f.key === `recover:${p.provider}`)?.error ?? null;
       if (err) recoverFailed.add(`recover:${p.provider}`);
       out.push({
-        id: `state:${p.provider}:recovery`, provider: p.provider, at, dismissable: false,
+        id: `state:${p.provider}:recovery`,
+        provider: p.provider,
+        at,
+        dismissable: false,
         severity: "critical",
         title: tr("switchUnfinished", name),
         message: err ? tr("recoveryFailed", err) : tr("recoverPrevious"),
@@ -171,10 +263,19 @@ export function rawIssues({ data, failures, dismissedAlerts, now, restoredNotice
     }
     switch (s.state) {
       case "missingPin":
-        state("folder", { severity: "caution", title: tr("folderDisconnected", name), message: stateWord(s.state), action: open(p.provider, tr("folderSettings")), signature: "missingPin" });
+        state("folder", {
+          severity: "caution",
+          title: tr("folderDisconnected", name),
+          message: stateWord(s.state),
+          action: open(p.provider, tr("folderSettings")),
+          signature: "missingPin",
+        });
         break;
       case "loggedOut": {
-        const saved = data.settings.accountSaving && canSwitchAccounts(p) ? p.accounts.filter((a) => a.storageState === "ok").length : 0;
+        const saved =
+          data.settings.accountSaving && canSwitchAccounts(p)
+            ? p.accounts.filter((a) => a.storageState === "ok").length
+            : 0;
         state("auth", {
           severity: saved ? "caution" : "info",
           title: tr("providerSignedOut", name),
@@ -188,7 +289,7 @@ export function rawIssues({ data, failures, dismissedAlerts, now, restoredNotice
         state("auth", {
           severity: "critical",
           title: tr("providerLoginNeeded", name),
-          message: p.authError ? `${p.authError} · ${tr(LOGIN_HINT[p.provider])}` : tr(LOGIN_HINT[p.provider]),
+          message: p.authError || tr(LOGIN_HINT[p.provider]),
           action: open(p.provider, tr("loginHow")),
           signature: `authError\u001f${p.authState}\u001f${p.issueIds?.auth ?? ""}`,
         });
@@ -197,9 +298,19 @@ export function rawIssues({ data, failures, dismissedAlerts, now, restoredNotice
         const feedback = lookupFeedback(p, now);
         state("fetch", {
           severity: "info",
-          title: lookupDisabled(p) ? tr("lookupOff", name) : feedback.waiting ? tr("providerPaused", name) : tr("providerLookupFailed", name),
+          title: feedback.login
+            ? tr("providerLoginNeeded", name)
+            : lookupDisabled(p)
+              ? tr("lookupOff", name)
+              : feedback.waiting
+                ? tr("providerPaused", name)
+                : tr("providerLookupFailed", name),
           message: feedback.message,
-          action: feedback.canRetry ? { kind: "refresh", label: tr("refreshAll") } : undefined,
+          action: feedback.login
+            ? open(p.provider, tr("loginHow"))
+            : feedback.canRetry
+              ? { kind: "refresh", label: tr("refresh"), provider: p.provider }
+              : undefined,
           signature: JSON.stringify(["error", feedback.waiting, p.error?.code, p.issueIds?.fetch ?? null]),
         });
         break;
@@ -208,8 +319,11 @@ export function rawIssues({ data, failures, dismissedAlerts, now, restoredNotice
         state("fetch", {
           severity: "info",
           title: tr("providerPrevious", name),
-          message: tr("someStale", p.lastSuccessAt ? tr("lastCheckedSuffix", fmtRelative(p.lastSuccessAt, now)) : ""),
-          action: { kind: "refresh", label: tr("refreshAll") },
+          message: tr(
+            "someStale",
+            p.lastSuccessAt ? tr("lastCheckedSuffix", fmtRelative(p.lastSuccessAt, now)) : "",
+          ),
+          action: { kind: "refresh", label: tr("refresh"), provider: p.provider },
           signature: "stale",
         });
         break;
@@ -222,7 +336,11 @@ export function rawIssues({ data, failures, dismissedAlerts, now, restoredNotice
         severity: waiting ? "info" : "caution",
         title: waiting ? tr("savingDeferred", name) : tr("accountSaveError", name),
         message: p.storageError,
-        action: waiting ? { kind: "refresh", label: tr("refreshAll") } : data.settings.accountSaving ? open(p.provider, tr("open")) : settingsAction(),
+        action: waiting
+          ? { kind: "refresh", label: tr("refreshAll") }
+          : data.settings.accountSaving
+            ? open(p.provider, tr("open"))
+            : settingsAction(),
         signature: JSON.stringify([waiting, p.issueIds?.storage ?? null]),
       });
     }
@@ -243,7 +361,10 @@ export function rawIssues({ data, failures, dismissedAlerts, now, restoredNotice
     const [cmd = f.key, target] = f.key.split(":");
     const provider = isProvider(target) ? target : undefined;
     let action: IssueAction | undefined;
-    if (cmd === "refresh") action = provider ? { kind: "refresh", provider, label: tr("serviceRefresh") } : { kind: "refresh", label: tr("refreshAll") };
+    if (cmd === "refresh")
+      action = provider
+        ? { kind: "refresh", provider, label: tr("serviceRefresh") }
+        : { kind: "refresh", label: tr("refreshAll") };
     else if (provider && PROVIDER_COMMANDS.has(cmd)) action = open(provider, tr("open"));
     else if (SETTINGS_COMMANDS.has(cmd)) action = settingsAction();
     out.push({
@@ -275,9 +396,14 @@ export function rawIssues({ data, failures, dismissedAlerts, now, restoredNotice
   });
   for (const notice of restoredNotices) {
     out.push({
-      id: notice.id, severity: notice.level === "error" ? "critical" : "info",
-      title: tr(notice.level === "error" ? "appError" : "notice"), message: notice.message,
-      dismissable: true, dismiss: { kind: "restored", notice }, signature: notice.id, at: notice.at,
+      id: notice.id,
+      severity: notice.level === "error" ? "critical" : "info",
+      title: tr(notice.level === "error" ? "appError" : "notice"),
+      message: notice.message,
+      dismissable: true,
+      dismiss: { kind: "restored", notice },
+      signature: notice.id,
+      at: notice.at,
     });
   }
 
@@ -336,7 +462,9 @@ export function hideIssues(hidden: HiddenIssues, issues: Issue[]): HiddenIssues 
 export function pruneHidden(hidden: HiddenIssues, input: IssueInput, raw?: Issue[]): HiddenIssues {
   const ids = Object.keys(hidden);
   if (!ids.length) return hidden;
-  const live = new Map((raw ?? rawIssues(input)).filter((i) => i.dismiss?.kind === "state").map((i) => [i.id, i.signature]));
+  const live = new Map(
+    (raw ?? rawIssues(input)).filter((i) => i.dismiss?.kind === "state").map((i) => [i.id, i.signature]),
+  );
   const next: HiddenIssues = {};
   let changed = false;
   for (const id of ids) {
@@ -351,7 +479,10 @@ export const needsAttention = (i: Issue) => i.severity !== "info";
 
 /** Bell badge: count and whether anything is critical. */
 export function badgeOf(issues: Issue[]): { count: number; critical: boolean } {
-  return { count: issues.filter(needsAttention).length, critical: issues.some((i) => i.severity === "critical") };
+  return {
+    count: issues.filter(needsAttention).length,
+    critical: issues.some((i) => i.severity === "critical"),
+  };
 }
 
 /** Screen-reader name of the bell: "알림 3개, 긴급 1개" / "알림 없음". */

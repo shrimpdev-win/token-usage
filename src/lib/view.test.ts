@@ -3,7 +3,20 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { applyLocale, tr } from "./i18n";
 import { fmtMetric, fmtRelative, fmtResetAt, metricNumber } from "./format";
 import type { ProviderStatus, SavedAccount, UsageWindow } from "./types";
-import { LOGIN_HINT, lookupFeedback, remainingRounded, accountLine, asOfLabel, noValueText, resetClock, serviceRowLabel, stateWord, summarize, toneOf, usedOf } from "./view";
+import {
+  LOGIN_HINT,
+  lookupFeedback,
+  remainingRounded,
+  accountLine,
+  asOfLabel,
+  noValueText,
+  resetClock,
+  serviceRowLabel,
+  stateWord,
+  summarize,
+  toneOf,
+  usedOf,
+} from "./view";
 
 beforeEach(() => applyLocale("ko"));
 
@@ -97,7 +110,9 @@ describe("summarize state priority", () => {
     expect(summarize(status({ ...worst, installed: true, authState: "unreadable" })).state).toBe("authError");
     expect(summarize(status({ ...worst, installed: true, authState: "ok" })).state).toBe("error");
     expect(summarize(status({ fetchState: "backoff" })).state).toBe("error");
-    expect(summarize(status({ windows: [win("5h", 40), win("7d", 10, "expired")], fetchState: "loading" })).state).toBe("stale");
+    expect(
+      summarize(status({ windows: [win("5h", 40), win("7d", 10, "expired")], fetchState: "loading" })).state,
+    ).toBe("stale");
     expect(summarize(status({ windows: [], fetchState: "loading" })).state).toBe("loading");
     expect(summarize(status({ windows: [win("5h", 40)], fetchState: "loading" })).state).toBe("ok");
     expect(summarize(status()).state).toBe("ok");
@@ -109,7 +124,9 @@ describe("summarize state priority", () => {
 
   it("keeps rpc windows visible on cli_unavailable instead of marking the card as error", () => {
     const partial = { code: "cli_unavailable", message: "agy 없음", retryable: false, retryAfter: null };
-    expect(summarize(status({ provider: "agy", error: partial, windows: [win("3p-5h", 20)] })).state).toBe("ok");
+    expect(summarize(status({ provider: "agy", error: partial, windows: [win("3p-5h", 20)] })).state).toBe(
+      "ok",
+    );
     expect(summarize(status({ provider: "agy", error: partial, windows: [] })).state).toBe("error");
   });
 });
@@ -129,7 +146,16 @@ describe("summarize values", () => {
   });
 
   it("counts readable, non-current saved accounts as switchable", () => {
-    const s = summarize(status({ accounts: [acct("a", { current: true }), acct("b"), acct("c", { storageState: "unreadable" }), acct("d")] }));
+    const s = summarize(
+      status({
+        accounts: [
+          acct("a", { current: true }),
+          acct("b"),
+          acct("c", { storageState: "unreadable" }),
+          acct("d"),
+        ],
+      }),
+    );
     expect(s.switchable).toBe(2);
   });
 
@@ -149,8 +175,13 @@ describe("summarize values", () => {
     expect(lookupFeedback(status({ error: nonRetryable("expired") }), NOW).canRetry).toBe(true);
     expect(lookupFeedback(status({ error: nonRetryable("unsupported") }), NOW).canRetry).toBe(false);
     expect(lookupFeedback(status({ error: nonRetryable("disabled") }), NOW).canRetry).toBe(false);
-    expect(lookupFeedback(status({ error: nonRetryable("cli_unavailable"), windows: [win("3p-5h", 10)] }), NOW).canRetry).toBe(false);
-    expect(lookupFeedback(status({ error: nonRetryable("cli_unavailable"), windows: [] }), NOW).canRetry).toBe(true);
+    expect(
+      lookupFeedback(status({ error: nonRetryable("cli_unavailable"), windows: [win("3p-5h", 10)] }), NOW)
+        .canRetry,
+    ).toBe(false);
+    expect(lookupFeedback(status({ error: nonRetryable("cli_unavailable"), windows: [] }), NOW).canRetry).toBe(
+      true,
+    );
   });
 });
 
@@ -171,7 +202,6 @@ describe("reset texts", () => {
     expect(resetClock(null, NOW)).toBe("");
     expect(resetClock("nope", NOW)).toBe("시간 확인 불가");
   });
-
 });
 
 describe("row helpers", () => {
@@ -214,7 +244,9 @@ describe("row helpers", () => {
       account: { email: "a@b.com" },
       windows: [{ ...win("5시간", 52), resetsAt: iso(at(2026, 10, 23, 17, 46)) }, win("7일", 26)],
     });
-    expect(serviceRowLabel(ok, summarize(ok), NOW)).toBe("Claude Code, a@b.com, 5시간 한도 · 48% 남음 17:46 리셋, 7일 한도 · 74% 남음. 상세 보기");
+    expect(serviceRowLabel(ok, summarize(ok), NOW)).toBe(
+      "Claude Code, a@b.com, 5시간 한도 · 48% 남음 17:46 리셋, 7일 한도 · 74% 남음. 상세 보기",
+    );
     const used = serviceRowLabel(ok, summarize(ok), NOW, undefined, "used");
     expect(used).toContain("사용 52%");
     expect(used).toContain("사용 26%");
@@ -224,7 +256,9 @@ describe("row helpers", () => {
     const out = status({ authState: "missing", windows: [] });
     expect(serviceRowLabel(out, summarize(out), NOW)).toBe("Claude Code, 로그인 필요. 상세 보기");
     const old = status({ windows: [win("5시간", 35, "stale")], lastSuccessAt: iso(at(2026, 10, 23, 13, 12)) });
-    expect(serviceRowLabel(old, summarize(old), NOW)).toBe("Claude Code, 13:12 기준, 5시간 한도 · 65% 남음, 이전 값. 상세 보기");
+    expect(serviceRowLabel(old, summarize(old), NOW)).toBe(
+      "Claude Code, 13:12 기준, 5시간 한도 · 65% 남음, 이전 값. 상세 보기",
+    );
     expect(serviceRowLabel(ok, summarize(ok), NOW)).not.toContain("표시 기준");
   });
 });

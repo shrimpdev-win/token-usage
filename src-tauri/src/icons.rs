@@ -33,13 +33,26 @@ fn raster(png: &[u8], size: u32) -> Option<Pixmap> {
     let mut current = Pixmap::decode_png(png).ok()?;
     while current.width() / 2 >= size {
         let mut half = Pixmap::new(current.width() / 2, current.height() / 2)?;
-        let paint = PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() };
-        half.draw_pixmap(0, 0, current.as_ref(), &paint, Transform::from_scale(0.5, 0.5), None);
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..Default::default()
+        };
+        half.draw_pixmap(
+            0,
+            0,
+            current.as_ref(),
+            &paint,
+            Transform::from_scale(0.5, 0.5),
+            None,
+        );
         current = half;
     }
     let mut out = Pixmap::new(size, size)?;
     let k = size as f32 / current.width() as f32;
-    let paint = PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() };
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bicubic,
+        ..Default::default()
+    };
     out.draw_pixmap(0, 0, current.as_ref(), &paint, Transform::from_scale(k, k), None);
     Some(out)
 }
@@ -47,7 +60,11 @@ fn raster(png: &[u8], size: u32) -> Option<Pixmap> {
 pub fn render(provider: Provider, size: u32, light: bool) -> Vec<[u8; 4]> {
     let pixmap = match provider {
         Provider::Claude | Provider::Codex => {
-            let source = if provider == Provider::Claude { CLAUDE_SVG } else { OPENAI_SVG };
+            let source = if provider == Provider::Claude {
+                CLAUDE_SVG
+            } else {
+                OPENAI_SVG
+            };
             let [r, g, b] = brand_color(provider, light);
             svg(source, &format!("#{r:02x}{g:02x}{b:02x}"), size)
         }

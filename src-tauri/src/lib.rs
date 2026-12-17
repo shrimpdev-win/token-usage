@@ -7,17 +7,21 @@ pub mod clock;
 pub mod codex_store;
 pub mod flyout;
 pub mod http;
-pub mod icons;
 pub mod i18n;
+pub mod icons;
 pub mod live;
 pub mod monitor;
 pub mod paths;
+mod poll;
 pub mod process;
 pub mod provider;
+mod readout;
+mod refresh;
 pub mod secure;
 pub mod taskbar;
-mod readout;
+use poll::{poll, PollWake};
 use readout::{Mode as ReadoutMode, Position};
+use refresh::{native_refresh, refresh, run_job, run_saved_accounts_check, trigger};
 
 use backend::Refresh;
 use i18n::Language;
@@ -28,15 +32,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{
-        mpsc::{self, RecvTimeoutError, Sender},
+        mpsc::{self, Sender},
         Arc, Mutex,
     },
-    time::Duration,
 };
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    window::{ProgressBarState, ProgressBarStatus},
     AppHandle, Emitter, Manager, Wry,
 };
 use tauri_plugin_notification::NotificationExt;
@@ -52,7 +54,9 @@ struct Operation<'a>(&'a LocalWork);
 impl LocalWork {
     fn enter(&self) -> Option<Operation<'_>> {
         let mut state = lock(&self.state);
-        if state.0 { return None; }
+        if state.0 {
+            return None;
+        }
         state.1 += 1;
         Some(Operation(self))
     }
@@ -61,14 +65,20 @@ impl LocalWork {
         !std::mem::replace(&mut state.0, true)
     }
     fn wait_idle(&self) {
-        drop(self.idle.wait_while(lock(&self.state), |s| s.1 > 0).unwrap_or_else(|e| e.into_inner()));
+        drop(
+            self.idle
+                .wait_while(lock(&self.state), |s| s.1 > 0)
+                .unwrap_or_else(|e| e.into_inner()),
+        );
     }
 }
 impl Drop for Operation<'_> {
     fn drop(&mut self) {
         let mut state = lock(&self.0.state);
         state.1 -= 1;
-        if state.1 == 0 { self.0.idle.notify_all(); }
+        if state.1 == 0 {
+            self.0.idle.notify_all();
+        }
     }
 }
 static LOCAL_WORK: std::sync::LazyLock<LocalWork> = std::sync::LazyLock::new(LocalWork::default);
@@ -92,8 +102,13 @@ const HIDDEN_ARG: &str = "--hidden";
 const TRAY_ID: &str = "main";
 const DEFAULT_INTERVAL_SECS: u64 = 1800;
 const INTERVALS: [(u64, T); 7] = [
-    (0, T::ManualInterval), (60, T::OneMinute), (120, T::TwoMinutes),
-    (300, T::FiveMinutes), (900, T::FifteenMinutes), (DEFAULT_INTERVAL_SECS, T::ThirtyMinutes), (3600, T::OneHour),
+    (0, T::ManualInterval),
+    (60, T::OneMinute),
+    (120, T::TwoMinutes),
+    (300, T::FiveMinutes),
+    (900, T::FifteenMinutes),
+    (DEFAULT_INTERVAL_SECS, T::ThirtyMinutes),
+    (3600, T::OneHour),
 ];
 
 fn supported_interval(secs: u64) -> bool {
@@ -163,11 +178,40 @@ impl Default for Settings {
 }
 
 impl Settings {
-    fn deliver_limit_alerts(&self, monitor: &Mutex<monitor::Monitor>, providers: &Value,
-        send: impl FnMut(monitor::Alert) -> Result<(), String>) -> Option<Vec<String>> {
-        lock(monitor).observe_with_alerts_at(providers, accounts::now_ms(), &chrono::Local,
-            monitor::AlertPreferences { low: self.notifications, reset: self.reset_alerts,
-                warn_percent: self.warn_percent.into(), critical_percent: self.critical_percent.into(), muted_providers: self.muted_alerts.clone() }, send)
+    fn apply_refresh_preferences(&self, backend: &mut backend::Backend) {
+        backend.set_allow_agy_cli(self.allow_agy_cli);
+        backend.hidden = self
+            .hidden_providers
+            .iter()
+            .filter_map(|s| Provider::parse(s))
+            .collect();
+        backend.polling_disabled = self
+            .polling_disabled
+            .iter()
+            .filter_map(|s| Provider::parse(s))
+            .collect();
+        backend.interval_secs = self.interval_secs;
+    }
+
+    fn deliver_limit_alerts(
+        &self,
+        monitor: &Mutex<monitor::Monitor>,
+        providers: &Value,
+        send: impl FnMut(monitor::Alert) -> Result<(), String>,
+    ) -> Option<Vec<String>> {
+        lock(monitor).observe_with_alerts_at(
+            providers,
+            accounts::now_ms(),
+            &chrono::Local,
+            monitor::AlertPreferences {
+                low: self.notifications,
+                reset: self.reset_alerts,
+                warn_percent: self.warn_percent.into(),
+                critical_percent: self.critical_percent.into(),
+                muted_providers: self.muted_alerts.clone(),
+            },
+            send,
+        )
     }
 }
 
@@ -178,13 +222,23 @@ fn quota_delivery_requires_an_explicit_opt_in() {
         {"id":"short","freshness":"fresh","utilization":81},
         {"id":"weekly","freshness":"fresh","utilization":96}
     ]}]);
-    for settings in [Settings::default(), parse_settings(b"{}").unwrap(),
-        parse_settings(br#"{"notifications":false}"#).unwrap()] {
-        assert!(settings.deliver_limit_alerts(&monitor, &providers, |_| panic!("unexpected Windows notification")).is_none());
+    for settings in [
+        Settings::default(),
+        parse_settings(b"{}").unwrap(),
+        parse_settings(br#"{"notifications":false}"#).unwrap(),
+    ] {
+        assert!(settings
+            .deliver_limit_alerts(&monitor, &providers, |_| panic!(
+                "unexpected Windows notification"
+            ))
+            .is_none());
     }
     let enabled = parse_settings(br#"{"notifications":true}"#).unwrap();
     let mut sent = 0;
-    enabled.deliver_limit_alerts(&monitor, &providers, |_| { sent += 1; Ok(()) });
+    enabled.deliver_limit_alerts(&monitor, &providers, |_| {
+        sent += 1;
+        Ok(())
+    });
     assert_eq!(sent, 2);
 }
 
@@ -193,19 +247,33 @@ struct DesktopEffects {
     simulated_autostart: Option<Mutex<bool>>,
 }
 impl DesktopEffects {
-    fn new(fixture: bool) -> Self { Self { simulated_autostart: fixture.then(|| Mutex::new(false)) } }
+    fn new(fixture: bool) -> Self {
+        Self {
+            simulated_autostart: fixture.then(|| Mutex::new(false)),
+        }
+    }
 
     fn autostart(&self, os: impl FnOnce() -> Result<bool, M>) -> Result<bool, M> {
-        match &self.simulated_autostart { Some(value) => Ok(*lock(value)), None => os() }
+        match &self.simulated_autostart {
+            Some(value) => Ok(*lock(value)),
+            None => os(),
+        }
     }
     fn set_autostart(&self, enabled: bool, os: impl FnOnce() -> Result<(), M>) -> Result<(), M> {
         match &self.simulated_autostart {
-            Some(value) => { *lock(value) = enabled; Ok(()) }
+            Some(value) => {
+                *lock(value) = enabled;
+                Ok(())
+            }
             None => os(),
         }
     }
     fn notify(&self, os: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-        if self.simulated_autostart.is_some() { Ok(()) } else { os() }
+        if self.simulated_autostart.is_some() {
+            Ok(())
+        } else {
+            os()
+        }
     }
 }
 
@@ -227,7 +295,11 @@ struct WindowMigrationTracker {
 
 impl WindowMigrationTracker {
     fn pending(&self, migrations: &[WindowMigration]) -> Vec<WindowMigration> {
-        migrations.iter().filter(|m| !self.failed.contains(*m)).cloned().collect()
+        migrations
+            .iter()
+            .filter(|m| !self.failed.contains(*m))
+            .cloned()
+            .collect()
     }
 
     fn record_failure(&mut self, migrations: impl IntoIterator<Item = WindowMigration>) {
@@ -271,9 +343,12 @@ struct App {
 type Shared = Arc<App>;
 
 fn next_reset(providers: &[Value]) -> Option<i64> {
-    providers.iter().flat_map(|p| p["windows"].as_array().into_iter().flatten())
+    providers
+        .iter()
+        .flat_map(|p| p["windows"].as_array().into_iter().flatten())
         .filter(|w| w["freshness"] != "expired")
-        .filter_map(|w| accounts::timestamp(&w["resetsAt"])).min()
+        .filter_map(|w| accounts::timestamp(&w["resetsAt"]))
+        .min()
 }
 
 #[test]
@@ -288,7 +363,11 @@ fn next_display_deadline_uses_the_earliest_unexpired_window() {
 struct AccountChanges([Mutex<()>; 3]);
 impl AccountChanges {
     fn start(&self, p: Provider) -> Result<std::sync::MutexGuard<'_, ()>, String> {
-        let index = match p { Provider::Claude => 0, Provider::Codex => 1, Provider::Agy => 2 };
+        let index = match p {
+            Provider::Claude => 0,
+            Provider::Codex => 1,
+            Provider::Agy => 2,
+        };
         match self.0[index].try_lock() {
             Ok(g) => Ok(g),
             Err(std::sync::TryLockError::Poisoned(e)) => Ok(e.into_inner()),
@@ -306,227 +385,6 @@ fn settings(app: &AppHandle) -> Settings {
     lock(&app.state::<Shared>().settings).clone()
 }
 
-fn should_fetch_profile(live_usage: bool, job: &live::Job, usage_succeeded: bool) -> bool {
-    live_usage
-        && job.token.is_some()
-        && (job.want_profile || job.want_email)
-        && (!job.expired || (job.provider == Provider::Claude && usage_succeeded))
-}
-
-fn spawn_profile(app: &AppHandle, state: &Shared, http: &Arc<dyn http::Http>, userinfo: Option<String>, job: &live::Job, ticket: &backend::Ticket) {
-    if !lock(&state.backend).start_profile(ticket) {
-        return;
-    }
-    let (app, state, http, profile_job, profile_ticket) = (app.clone(), state.clone(), http.clone(), job.clone(), ticket.clone());
-    std::thread::spawn(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match (profile_job.provider, userinfo.as_deref()) {
-            (Provider::Agy, Some(url)) => agy::fetch_email(http.as_ref(), url, &profile_job),
-            _ => live::fetch_profile(http.as_ref(), &profile_job),
-        }))
-            .unwrap_or_else(|_| Err(live::FetchError::new("internal", T::ProfileInterrupted, true)));
-        let Some(_operation) = LOCAL_WORK.enter() else { return };
-        let applied = lock(&state.backend).finish_profile(profile_ticket, result);
-        if applied {
-            publish(&app);
-        }
-    });
-}
-
-#[test]
-fn expired_tokens_wait_for_usage_success_before_fetching_profile() {
-    let mut job = live::Job {
-        provider: Provider::Claude, token: Some("t".into()), account_id: None, expired: true,
-        want_profile: true, agy_project: None, want_email: false,
-    };
-    assert!(!should_fetch_profile(true, &job, false));
-    assert!(should_fetch_profile(true, &job, true));
-    assert!(!should_fetch_profile(false, &job, true));
-    job.expired = false;
-    assert!(should_fetch_profile(true, &job, false));
-
-    // Expired agy token must NOT trigger Google userinfo even after `agy -p /usage` succeeds.
-    let mut agy_job = live::Job {
-        provider: Provider::Agy, token: Some("expired-agy".into()), account_id: None, expired: true,
-        want_profile: false, agy_project: None, want_email: true,
-    };
-    assert!(!should_fetch_profile(true, &agy_job, false));
-    assert!(!should_fetch_profile(true, &agy_job, true));
-    agy_job.expired = false;
-    assert!(should_fetch_profile(true, &agy_job, true));
-}
-
-/// Look up one provider in the background. Concurrent requests for the same provider are
-/// merged by the backend into one follow-up; the result is published as soon as it lands.
-fn trigger(app: &AppHandle, provider: Provider, cause: Refresh) {
-    let Some(state) = app.try_state::<Shared>() else { return };
-    if provider == Provider::Codex { prepare_codex_read(&state); }
-    let job = lock(&state.backend).begin_for(provider, cause);
-    if let Some(work) = job {
-        publish(app);
-        run_job(app, work);
-    }
-}
-
-fn run_job(app: &AppHandle, initial: (live::Job, backend::Ticket)) {
-    let state = app.state::<Shared>().inner().clone();
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let mut work = initial;
-        loop {
-            let Some(operation) = LOCAL_WORK.enter() else { return };
-            let (job, ticket) = work;
-            let provider = ticket.provider;
-            let (http, config) = {
-                let b = lock(&state.backend);
-                (b.http.clone(), b.config.clone())
-            };
-            // Binding an opaque credential to its Google subject changes its account key.
-            // Finish the quota ticket before starting that identity transition.
-            let profile_after_usage = job.expired || ticket.opaque_agy();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if !profile_after_usage && should_fetch_profile(config.live_usage, &job, false) {
-                    spawn_profile(&app, &state, &http, config.userinfo_url.clone(), &job, &ticket);
-                }
-                drop(operation);
-                live::fetch_guarded(http.as_ref(), &config, &job, config.clock.now_ms())
-            })).unwrap_or_else(|_| Err(live::FetchError::new("internal", T::QuotaInterrupted, true)));
-            let Some(_operation) = LOCAL_WORK.enter() else { return };
-            let succeeded = result.is_ok();
-            let again = lock(&state.backend).finish(ticket.clone(), result);
-            publish(&app);
-            if profile_after_usage && should_fetch_profile(config.live_usage, &job, succeeded) {
-                spawn_profile(&app, &state, &http, config.userinfo_url.clone(), &job, &ticket);
-            }
-            let _ = state.wake.send(PollWake::Replan);
-            let Some(force) = again else { return };
-            let Some(next) = lock(&state.backend).begin_for(provider, Refresh::Requested(force)) else { return };
-            publish(&app);
-            work = next;
-        }
-    });
-}
-
-const SAVED_CHECK_CONCURRENCY: usize = 4;
-
-fn fetch_saved_job(
-    http: &dyn http::Http,
-    config: &paths::Config,
-    key: String,
-    job: live::Job,
-) -> (String, Result<live::Fetched, live::FetchError>) {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        live::fetch_guarded(http, config, &job, config.clock.now_ms())
-    }))
-    .unwrap_or_else(|_| Err(live::FetchError::new("internal", T::QuotaInterrupted, true)));
-    (key, result)
-}
-
-fn run_saved_accounts_check(
-    app: &AppHandle,
-    provider: Provider,
-    http: Arc<dyn http::Http>,
-    config: paths::Config,
-    saved_jobs: Vec<(String, live::Job)>,
-) -> bool {
-    let state = app.state::<Shared>().inner().clone();
-    let app = app.clone();
-    std::thread::Builder::new()
-        .name("saved-check".into())
-        .spawn(move || {
-            struct Guard {
-                app: AppHandle,
-                state: Shared,
-                provider: Provider,
-                finished: bool,
-            }
-            impl Drop for Guard {
-                fn drop(&mut self) {
-                    if !self.finished {
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            if let Some(_operation) = LOCAL_WORK.enter() {
-                                lock(&self.state.backend).finish_saved_accounts_check(self.provider, Vec::new());
-                                publish(&self.app);
-                            }
-                        }));
-                    }
-                }
-            }
-
-            let mut guard = Guard {
-                app: app.clone(),
-                state: state.clone(),
-                provider,
-                finished: false,
-            };
-            let results = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut results = Vec::with_capacity(saved_jobs.len());
-                let mut iter = saved_jobs.into_iter();
-                loop {
-                    let chunk: Vec<_> = iter.by_ref().take(SAVED_CHECK_CONCURRENCY).collect();
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    let mut chunk_iter = chunk.into_iter();
-                    if chunk_iter.len() == 1 {
-                        if let Some((key, job)) = chunk_iter.next() {
-                            results.push(fetch_saved_job(http.as_ref(), &config, key, job));
-                        }
-                    } else {
-                        let chunk_results: Vec<_> = std::thread::scope(|s| {
-                            let handles: Vec<_> = chunk_iter
-                                .map(|(key, job)| {
-                                    let (http, config) = (&http, &config);
-                                    s.spawn(move || fetch_saved_job(http.as_ref(), config, key, job))
-                                })
-                                .collect();
-                            handles.into_iter().filter_map(|h| h.join().ok()).collect()
-                        });
-                        results.extend(chunk_results);
-                    }
-                }
-                results
-            }))
-            .unwrap_or_default();
-
-            let Some(_operation) = LOCAL_WORK.enter() else {
-                guard.finished = true;
-                return;
-            };
-            guard.finished = true;
-            lock(&state.backend).finish_saved_accounts_check(provider, results);
-            publish(&app);
-        })
-        .is_ok()
-}
-
-fn refresh_all(app: &AppHandle, cause: Refresh) {
-    if app.try_state::<Shared>().is_some() { refresh(app, &Provider::ALL, cause); }
-}
-
-fn record_manual_refresh(last: &mut Option<Value>, attempted: usize, skipped: Option<&str>) {
-    if skipped == Some("in_flight") && last.as_ref().is_some_and(|r| r["attempted"].as_u64().is_some_and(|n| n > 0)) {
-        return;
-    }
-    *last = Some(json!({"attempted": attempted, "skippedReason": skipped}));
-}
-
-fn refresh(app: &AppHandle, providers: &[Provider], cause: Refresh) -> Value {
-    let state = app.state::<Shared>();
-    if providers.contains(&Provider::Codex) { prepare_codex_read(&state); }
-    let jobs = {
-        let mut backend = lock(&state.backend);
-        let jobs: Vec<_> = providers.iter().filter_map(|&p| backend.begin_for(p, cause)).collect();
-        if matches!(cause, Refresh::Requested(true)) {
-            let skipped = jobs.is_empty().then(|| backend.skip_reason(providers));
-            record_manual_refresh(&mut lock(&state.last_refresh), jobs.len(), skipped);
-        }
-        jobs
-    };
-    let status = publish(app);
-    for job in jobs { run_job(app, job); }
-    status
-}
-
 fn show(app: &AppHandle) {
     flyout::show(app);
     native_refresh(app, Refresh::Open);
@@ -539,27 +397,44 @@ fn toggle(app: &AppHandle, source: flyout::Anchor) {
 }
 
 fn remaining(window: &Value) -> Option<f64> {
-    window["utilization"].as_f64().map(|u| 100.0 - u.clamp(0.0, 100.0))
+    window["utilization"]
+        .as_f64()
+        .map(|u| 100.0 - u.clamp(0.0, 100.0))
 }
 
 fn lowest_window(windows: &[Value]) -> Option<&Value> {
-    windows.iter().filter(|w| w["freshness"] != "expired")
-        .min_by(|a, b| remaining(a).unwrap_or(101.0).total_cmp(&remaining(b).unwrap_or(101.0)))
+    windows
+        .iter()
+        .filter(|w| w["freshness"] != "expired")
+        .min_by(|a, b| {
+            remaining(a)
+                .unwrap_or(101.0)
+                .total_cmp(&remaining(b).unwrap_or(101.0))
+        })
         .or_else(|| windows.first())
 }
 
 #[test]
 fn automatic_readout_ignores_expired_windows_when_possible() {
-    let windows = [json!({"id":"old","freshness":"expired","utilization":100}), json!({"id":"week","freshness":"fresh","utilization":82})];
+    let windows = [
+        json!({"id":"old","freshness":"expired","utilization":100}),
+        json!({"id":"week","freshness":"fresh","utilization":82}),
+    ];
     assert_eq!(lowest_window(&windows).unwrap()["id"], "week");
     assert_eq!(lowest_window(&windows[..1]).unwrap()["id"], "old");
-    assert_eq!(readout(&json!({"windows":windows,"taskbarWindow":"old"})).unwrap()["id"], "old");
+    assert_eq!(
+        readout(&json!({"windows":windows,"taskbarWindow":"old"})).unwrap()["id"],
+        "old"
+    );
 }
 
 /// The window shown in the taskbar: the picked one if it still exists, else the lowest.
 fn readout(p: &Value) -> Option<&Value> {
     let windows = p["windows"].as_array()?;
-    p["taskbarWindow"].as_str().and_then(|id| live::window_for_id(windows, id)).or_else(|| lowest_window(windows))
+    p["taskbarWindow"]
+        .as_str()
+        .and_then(|id| live::window_for_id(windows, id))
+        .or_else(|| lowest_window(windows))
 }
 
 fn displayed_percent(w: &Value, used: bool) -> Option<f64> {
@@ -580,19 +455,30 @@ fn tray_tooltip(providers: &[Value], used: bool) -> String {
     let mut short = lines.clone();
     let mut previous = false;
     let mut extras = Vec::new();
-    for p in providers.iter().filter(|p| p["taskbar"] != false && p["hidden"] != true &&
-        (p["authenticated"] == true || provider_error(p).is_some())) {
-        let Some(service) = p["provider"].as_str().and_then(Provider::parse) else { continue };
+    for p in providers.iter().filter(|p| {
+        p["taskbar"] != false
+            && p["hidden"] != true
+            && (p["authenticated"] == true || provider_error(p).is_some())
+    }) {
+        let Some(service) = p["provider"].as_str().and_then(Provider::parse) else {
+            continue;
+        };
         let lowest = p["windows"].as_array().and_then(|w| lowest_window(w));
         let value = lowest.map(|w| describe(w, used));
-        let brief = match service { Provider::Claude => "Claude", Provider::Codex => "Codex", Provider::Agy => "Antigravity" };
+        let brief = match service {
+            Provider::Claude => "Claude",
+            Provider::Codex => "Codex",
+            Provider::Agy => "Antigravity",
+        };
         if provider_error(p).is_some() {
             let warning = format!("{brief} · {}", T::CheckNeeded.get());
             lines.push(warning.clone());
             short.push(warning);
             continue;
         }
-        let stale = lowest.filter(|w| w["freshness"] == "stale").and_then(|w| displayed_percent(w, used));
+        let stale = lowest
+            .filter(|w| w["freshness"] == "stale")
+            .and_then(|w| displayed_percent(w, used));
         let short_value = if let Some(amount) = stale {
             previous = true;
             format!("{}*", monitor::remaining_text(amount))
@@ -600,7 +486,11 @@ fn tray_tooltip(providers: &[Value], used: bool) -> String {
             value.as_deref().unwrap_or("–").to_owned()
         };
         let line = format!("{brief} {short_value}");
-        short.push(if taskbar::fits_tooltip_line(&line) { line } else { format!("{brief}\n{short_value}") });
+        short.push(if taskbar::fits_tooltip_line(&line) {
+            line
+        } else {
+            format!("{brief}\n{short_value}")
+        });
         lines.push(match value {
             Some(value) if used => format!("{} · {} {value}", service.label(), T::UsedShort.get()),
             Some(value) => M::lowest_quota(service.label(), value).to_string(),
@@ -614,22 +504,33 @@ fn tray_tooltip(providers: &[Value], used: bool) -> String {
     }
     // NOTIFYICONDATAW has room for 127 UTF-16 units plus NUL. Keep all services
     // visible and add selected-window details only when the complete phrase fits.
-    let size = |lines: &[String]| lines.iter().map(|s| s.encode_utf16().count()).sum::<usize>() + lines.len() - 1;
+    let size =
+        |lines: &[String]| lines.iter().map(|s| s.encode_utf16().count()).sum::<usize>() + lines.len() - 1;
     if size(&lines) > 127 || lines.iter().skip(1).any(|line| !taskbar::fits_tooltip_line(line)) {
-        short.insert(1, if used { T::UsedShort } else { T::LowestRemaining }.get().into());
-        if previous { short.push(format!("* {}", T::PreviousReading.get())); }
+        short.insert(
+            1,
+            if used { T::UsedShort } else { T::LowestRemaining }.get().into(),
+        );
+        if previous {
+            short.push(format!("* {}", T::PreviousReading.get()));
+        }
         lines = short;
         // The heading shifts service rows by one.
-        for (row, _) in &mut extras { *row += 1; }
+        for (row, _) in &mut extras {
+            *row += 1;
+        }
     }
     for (i, shown) in extras {
         let label = M::shown_quota(shown["label"].as_str().unwrap_or_default(), "").to_string();
         let label = label.trim_start_matches(" · ").trim_end();
         let value = describe(shown, used);
         let detail = format!("{label} {value}");
-        if size(&lines) + 1 + detail.encode_utf16().count() > 127 { continue; }
-        if taskbar::fits_tooltip_line(&detail) { lines[i].push_str(&format!("\n{detail}")); }
-        else if taskbar::fits_tooltip_line(label) && taskbar::fits_tooltip_line(&value) {
+        if size(&lines) + 1 + detail.encode_utf16().count() > 127 {
+            continue;
+        }
+        if taskbar::fits_tooltip_line(&detail) {
+            lines[i].push_str(&format!("\n{detail}"));
+        } else if taskbar::fits_tooltip_line(label) && taskbar::fits_tooltip_line(&value) {
             lines[i].push_str(&format!("\n{label}\n{value}"));
         }
     }
@@ -641,11 +542,18 @@ fn tray_tooltip(providers: &[Value], used: bool) -> String {
 
 #[test]
 fn tooltip_keeps_all_services_and_complete_utf16_strings() {
-    for locale in [i18n::Locale::Ko, i18n::Locale::En, i18n::Locale::Zh, i18n::Locale::Ja] {
+    for locale in [
+        i18n::Locale::Ko,
+        i18n::Locale::En,
+        i18n::Locale::Zh,
+        i18n::Locale::Ja,
+    ] {
         i18n::with_locale(locale, || {
-            let providers = Provider::ALL.map(|p| json!({"provider":p.id(), "authenticated":true,
+            let providers = Provider::ALL.map(|p| {
+                json!({"provider":p.id(), "authenticated":true,
                 "taskbarWindow":"week", "windows":[{"id":"first","utilization":99.4,"freshness":"stale"},
-                {"id":"week","label":"😀".repeat(70),"utilization":20}]}));
+                {"id":"week","label":"😀".repeat(70),"utilization":20}]})
+            });
             let tooltip = tray_tooltip(&providers, false);
             assert!(tooltip.contains("Claude") && tooltip.contains("Codex"));
             assert!(tooltip.contains("agy") || tooltip.contains("Antigravity"));
@@ -658,8 +566,13 @@ fn tooltip_keeps_all_services_and_complete_utf16_strings() {
 /// Tray tooltip (lowest per service, plus the taskbar's choice when different) and the
 /// taskbar readout.
 fn provider_error(p: &Value) -> Option<&str> {
-    p["authError"].as_str().or_else(|| p["error"]["message"].as_str())
-        .or_else(|| (p["authState"] == "unreadable" || p["recoveryPending"] == true || p["error"].is_object()).then(|| T::CheckNeeded.get()))
+    p["authError"]
+        .as_str()
+        .or_else(|| p["error"]["message"].as_str())
+        .or_else(|| {
+            (p["authState"] == "unreadable" || p["recoveryPending"] == true || p["error"].is_object())
+                .then(|| T::CheckNeeded.get())
+        })
 }
 
 fn widget_tooltip(provider: Provider, p: &Value, shown: Option<&Value>, used: bool) -> String {
@@ -673,34 +586,65 @@ fn widget_tooltip(provider: Provider, p: &Value, shown: Option<&Value>, used: bo
             let value = monitor::remaining_text(percent);
             if window["freshness"] == "stale" {
                 M::previous_value(if used { M::quota_used(value) } else { value.into() })
+            } else if used {
+                M::quota_used(value)
+            } else {
+                M::quota_left(value)
             }
-            else if used { M::quota_used(value) }
-            else { M::quota_left(value) }.to_string()
-        } else { return M::no_quota(name).to_string(); }
-    } else { return M::no_quota(name).to_string(); };
+            .to_string()
+        } else {
+            return M::no_quota(name).to_string();
+        }
+    } else {
+        return M::no_quota(name).to_string();
+    };
     format!("{name} · {status}")
 }
 
 #[test]
 fn widget_tooltip_only_shows_percentage_or_status_in_each_locale() {
-    for locale in [i18n::Locale::Ko, i18n::Locale::En, i18n::Locale::Zh, i18n::Locale::Ja] {
+    for locale in [
+        i18n::Locale::Ko,
+        i18n::Locale::En,
+        i18n::Locale::Zh,
+        i18n::Locale::Ja,
+    ] {
         i18n::with_locale(locale, || {
             for provider in Provider::ALL {
                 let name = provider.label();
                 for used in [false, true] {
-                    let fresh = if used { M::quota_used("71%") } else { M::quota_left("29%") };
-                    let stale = if used { M::previous_value(M::quota_used("71%")) } else { M::previous_value("29%") };
-                    for (state, expected) in [("fresh", fresh), ("stale", stale), ("expired", T::CheckNeeded.into())] {
+                    let fresh = if used {
+                        M::quota_used("71%")
+                    } else {
+                        M::quota_left("29%")
+                    };
+                    let stale = if used {
+                        M::previous_value(M::quota_used("71%"))
+                    } else {
+                        M::previous_value("29%")
+                    };
+                    for (state, expected) in [
+                        ("fresh", fresh),
+                        ("stale", stale),
+                        ("expired", T::CheckNeeded.into()),
+                    ] {
                         let w = json!({"label":"5h","resetsAt":"2026-12-09T14:00:00.00000014Z","freshness":state,"utilization":71});
-                        assert_eq!(widget_tooltip(provider, &Value::Null, Some(&w), used), format!("{name} · {expected}"));
+                        assert_eq!(
+                            widget_tooltip(provider, &Value::Null, Some(&w), used),
+                            format!("{name} · {expected}")
+                        );
                         let error = "denied for user@example.com";
-                        let tip = widget_tooltip(provider, &json!({"error":{"message":error}}), Some(&w), used);
+                        let tip =
+                            widget_tooltip(provider, &json!({"error":{"message":error}}), Some(&w), used);
                         assert_eq!(tip, format!("{name} · {}", paths::mask_text(error)));
                         assert!(!tip.contains("user@example.com"));
                     }
                     let no_value = json!({"label":"5h","resetsAt":"2026-12-09T14:00:00.00000014Z"});
                     for shown in [Some(&no_value), None] {
-                        assert_eq!(widget_tooltip(provider, &Value::Null, shown, used), M::no_quota(name).to_string());
+                        assert_eq!(
+                            widget_tooltip(provider, &Value::Null, shown, used),
+                            M::no_quota(name).to_string()
+                        );
                     }
                 }
             }
@@ -709,29 +653,10 @@ fn widget_tooltip_only_shows_percentage_or_status_in_each_locale() {
 }
 
 fn update_readouts(app: &AppHandle, providers: &[Value], used: bool) {
-    let mut items = vec![];
-    for p in providers.iter().filter(|p| p["hidden"] != true && (p["authenticated"] == true || provider_error(p).is_some())) {
-        let Some(provider) = p["provider"].as_str().and_then(Provider::parse) else {
-            continue;
-        };
-        let shown = readout(p);
-        if p["taskbar"].as_bool().unwrap_or(true) {
-            let tooltip = widget_tooltip(provider, p, shown, used);
-            items.push(taskbar::Item { provider, has_error: provider_error(p).is_some(), tooltip, remaining: shown.and_then(remaining), freshness: shown.and_then(|w| w["freshness"].as_str()).unwrap_or("fresh").to_string() });
-        }
-    }
-    taskbar::set(items);
+    taskbar::set(taskbar::provider_items(providers, used));
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         // Windows truncates tray tooltips at 127 characters.
         let _ = tray.set_tooltip(Some(tray_tooltip(providers, used)));
-    }
-}
-
-/// No progress bar on the taskbar button: the readout and the alerts already show what is
-/// left, and a bar tinted by the lowest of all limits read as a permanent red error.
-fn clear_taskbar_button(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_progress_bar(ProgressBarState { status: Some(ProgressBarStatus::None), progress: None });
     }
 }
 
@@ -744,14 +669,18 @@ struct AutostartCache {
 impl AutostartCache {
     fn apply_publication(&mut self, accepted: bool, generation: u64, observed: Option<bool>) -> bool {
         if accepted && generation == self.command_generation {
-            if let Some(value) = observed { self.value = value; }
+            if let Some(value) = observed {
+                self.value = value;
+            }
         }
         self.value
     }
 
     fn after_command(&mut self, observed: Option<bool>) -> bool {
         self.command_generation += 1;
-        if let Some(value) = observed { self.value = value; }
+        if let Some(value) = observed {
+            self.value = value;
+        }
         self.value
     }
 }
@@ -769,7 +698,9 @@ fn rejected_and_pre_command_publications_cannot_rewind_autostart() {
 }
 
 fn accept_revision(applied: &mut u64, incoming: u64) -> bool {
-    if incoming <= *applied { return false; }
+    if incoming <= *applied {
+        return false;
+    }
     *applied = incoming;
     true
 }
@@ -783,7 +714,9 @@ fn older_publications_cannot_change_native_readouts() {
 }
 
 fn apply_settings_to_status(status: &mut Value, s: &Settings) -> Vec<WindowMigration> {
-    let saving = status.as_object_mut().and_then(|fields| fields.remove("accountSaving"));
+    let saving = status
+        .as_object_mut()
+        .and_then(|fields| fields.remove("accountSaving"));
     status["appVersion"] = json!(env!("CARGO_PKG_VERSION"));
     status["locale"] = json!(i18n::current());
     status["settings"] = json!({
@@ -820,14 +753,22 @@ fn apply_settings_to_status(status: &mut Value, s: &Settings) -> Vec<WindowMigra
                 account["alias"] = json!(s.account_aliases.get(&format!("{id}:{key}")));
             }
         }
-        let key = p["activeAccountId"].as_str().map(|a| format!("{id}:{a}"))
-            .filter(|key| s.taskbar_window.contains_key(key)).unwrap_or(id);
+        let key = p["activeAccountId"]
+            .as_str()
+            .map(|a| format!("{id}:{a}"))
+            .filter(|key| s.taskbar_window.contains_key(key))
+            .unwrap_or(id);
         let pick = s.taskbar_window.get(&key).filter(|window| !window.is_empty());
         let windows = p["windows"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let resolved = pick.and_then(|old| live::window_for_id(windows, old)).and_then(|w| w["id"].as_str()).map(str::to_owned);
+        let resolved = pick
+            .and_then(|old| live::window_for_id(windows, old))
+            .and_then(|w| w["id"].as_str())
+            .map(str::to_owned);
         let missing = pick.is_some() && !windows.is_empty() && resolved.is_none();
         if let (Some(old), Some(new)) = (pick, &resolved) {
-            if old != new { migrations.push((key, old.clone(), new.clone())); }
+            if old != new {
+                migrations.push((key, old.clone(), new.clone()));
+            }
         }
         p["taskbarWindowMissing"] = json!(missing);
         p["taskbarWindow"] = json!(resolved.as_ref().or(pick));
@@ -845,11 +786,22 @@ fn notification_status(status: &mut Value, detail: Option<&str>) {
 fn prepare_codex_read(state: &App) {
     let (mut config, pin) = {
         let backend = lock(&state.backend);
-        if !backend.remote_enabled { return; }
-        (backend.config.clone(), backend.pins.get(&Provider::Codex).cloned())
+        if !backend.remote_enabled {
+            return;
+        }
+        (
+            backend.config.clone(),
+            backend.pins.get(&Provider::Codex).cloned(),
+        )
     };
     config.rediscover();
-    if !config.codex.iter().any(|h| codex_store::secrets_file_path(h).is_file()) { return; }
+    if !config
+        .codex
+        .iter()
+        .any(|h| codex_store::secrets_file_path(h).is_file())
+    {
+        return;
+    }
     // Ranking multiple candidates is already part of an unpinned active login read.
     if let Some(home) = accounts::active_home(&config, Provider::Codex, pin.as_deref()) {
         if codex_store::secrets_file_path(&home).is_file() {
@@ -867,9 +819,13 @@ fn publish(app: &AppHandle) -> Value {
         let known = lock(&state.known_autostart);
         let result = autostart_enabled(app);
         let mut backend = lock(&state.backend);
-        if let Some(path) = lock(&state.backup_notice).take() { backend.notice(M::settings_backup_saved(paths::masked(&path))); }
+        if let Some(path) = lock(&state.backup_notice).take() {
+            backend.notice(M::settings_backup_saved(paths::masked(&path)));
+        }
         backend.update_autostart_error(result.as_ref().err().cloned());
-        (backend.snapshot(), known.command_generation, result)
+        let generation = known.command_generation;
+        drop(known);
+        (backend.snapshot(), generation, result)
     };
     let s = settings(app);
     let mut applied = lock(&state.published_revision);
@@ -882,14 +838,13 @@ fn publish(app: &AppHandle) -> Value {
         let previous = cache.value;
         let checked = cache.apply_publication(accepted, generation, observed.ok());
         if accepted && previous != checked {
-            if let Some(MenuItemKind::Check(item)) = state.menu.get("autostart") { let _ = item.set_checked(checked); }
+            if let Some(MenuItemKind::Check(item)) = state.menu.get("autostart") {
+                let _ = item.set_checked(checked);
+            }
         }
         status["settings"]["autostart"] = json!(checked);
     }
-    if !accepted {
-        return status;
-    }
-    if !migrations.is_empty() {
+    if accepted && !migrations.is_empty() {
         let pending = lock(&state.failed_window_migrations).pending(&migrations);
         if !pending.is_empty() {
             let result = update_settings(app, |current| {
@@ -921,7 +876,11 @@ fn publish(app: &AppHandle) -> Value {
     status["windowPinned"] = json!(flyout::is_pinned());
     status["updateInfo"] = json!(*lock(&state.update_info));
     status["lastRefreshResult"] = json!(*lock(&state.last_refresh));
-    let providers = status["providers"].as_array().cloned().unwrap_or_default();
+    // A superseded command still returns a complete payload to its caller.
+    // Only the newest revision may update the tray, deliver alerts or push status.
+    if !accepted {
+        return status;
+    }
     if !state.fixture {
         let before = lock(&state.monitor).clone();
         let errors = s.deliver_limit_alerts(&state.monitor, &status["providers"], |alert| {
@@ -929,37 +888,58 @@ fn publish(app: &AppHandle) -> Value {
             // from the later OS send. The same limitation applies to the test notification.
             send_notification(app, &alert.title, &alert.body)
         });
-        persist_monitor(&lock(&state.monitor), &before, &mut lock(&state.monitor_dirty), &state.monitor_path);
+        persist_monitor(
+            &lock(&state.monitor),
+            &before,
+            &mut lock(&state.monitor_dirty),
+            &state.monitor_path,
+        );
         if let Some(errors) = errors {
             let message = (!errors.is_empty()).then(|| errors.join("\n"));
             notification_status(&mut status, message.as_deref());
             *lock(&state.last_notification_error) = message;
         }
     }
-    if let Err(e) = sync_quick_menu(app, &state, &providers) { lock(&state.backend).set_setting_error("quick-menu", Some(e.to_string().into())); }
-    update_readouts(app, &providers, s.display_metric == "used");
-    let reset = next_reset(&providers);
-    let mut deadline = lock(&state.next_reset);
-    if *deadline != reset {
-        *deadline = reset;
-        let _ = state.wake.send(PollWake::Replan);
+    let providers = status["providers"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if let Err(e) = sync_quick_menu(app, &state, providers) {
+        lock(&state.backend).set_setting_error("quick-menu", Some(e.to_string().into()));
     }
-    clear_taskbar_button(app);
+    update_readouts(app, providers, s.display_metric == "used");
+    let reset = next_reset(providers);
+    {
+        let mut deadline = lock(&state.next_reset);
+        if *deadline != reset {
+            *deadline = reset;
+            let _ = state.wake.send(PollWake::Replan);
+        }
+    }
     let _ = app.emit("status", &status);
     status
 }
 
-fn persist_monitor(monitor: &monitor::Monitor, previous: &monitor::Monitor, dirty: &mut bool, path: &std::path::Path) {
+fn persist_monitor(
+    monitor: &monitor::Monitor,
+    previous: &monitor::Monitor,
+    dirty: &mut bool,
+    path: &std::path::Path,
+) {
     if *dirty || monitor != previous {
         *dirty = monitor.save(path).is_err();
     }
 }
 
-async fn blocking<R: Send + 'static>(f: impl FnOnce() -> Result<R, String> + Send + 'static) -> Result<R, String> {
+async fn blocking<R: Send + 'static>(
+    f: impl FnOnce() -> Result<R, String> + Send + 'static,
+) -> Result<R, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = LOCAL_WORK.enter().ok_or(T::Quitting.get())?;
         f()
-    }).await.map_err(|_| T::OperationInterrupted.get().to_string())?
+    })
+    .await
+    .map_err(|_| T::OperationInterrupted.get().to_string())?
 }
 
 fn parse(provider: &str) -> Result<Provider, String> {
@@ -968,33 +948,61 @@ fn parse(provider: &str) -> Result<Provider, String> {
 
 fn parse_settings(bytes: &[u8]) -> Result<Settings, M> {
     let mut value: Value = serde_json::from_slice(bytes).map_err(|_| T::SettingsDamaged)?;
-    if !value.is_object() { return Err(T::SettingsNotObject.into()); }
+    if !value.is_object() {
+        return Err(T::SettingsNotObject.into());
+    }
     if value.get("schemaVersion").is_some_and(|v| v.as_u64() != Some(1)) {
         return Err(T::SettingsVersion.into());
     }
-    if value.get("intervalSecs").is_some_and(|v| !v.as_u64().is_some_and(supported_interval)) {
+    if value
+        .get("intervalSecs")
+        .is_some_and(|v| !v.as_u64().is_some_and(supported_interval))
+    {
         value["intervalSecs"] = json!(DEFAULT_INTERVAL_SECS);
     }
     // An unknown language from a newer app must not invalidate unrelated preferences.
-    if value.get("language").is_some_and(|v| serde_json::from_value::<Language>(v.clone()).is_err()) {
+    if value
+        .get("language")
+        .is_some_and(|v| serde_json::from_value::<Language>(v.clone()).is_err())
+    {
         value["language"] = json!(Language::System);
     }
     if let Some(legacy) = value.as_object_mut().unwrap().remove("readout_mode") {
-        value.as_object_mut().unwrap().entry("readoutMode").or_insert(legacy);
+        value
+            .as_object_mut()
+            .unwrap()
+            .entry("readoutMode")
+            .or_insert(legacy);
     }
     if !matches!(value["readoutMode"].as_str(), Some("overlay" | "taskbar" | "off")) {
-        value["readoutMode"] = json!(if value["widget"] == false { ReadoutMode::Off } else { ReadoutMode::Taskbar });
+        value["readoutMode"] = json!(if value["widget"] == false {
+            ReadoutMode::Off
+        } else {
+            ReadoutMode::Taskbar
+        });
     }
-    if value.get("overlayOpacity").is_some_and(|v| !v.as_u64().and_then(|n| u8::try_from(n).ok()).is_some_and(readout::valid_opacity)) {
+    if value.get("overlayOpacity").is_some_and(|v| {
+        !v.as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .is_some_and(readout::valid_opacity)
+    }) {
         value["overlayOpacity"] = json!(100);
     }
     let mut settings: Settings = serde_json::from_value(value).map_err(|_| T::SettingsFormat)?;
-    if !matches!(settings.theme.as_str(), "system" | "dark" | "light") { settings.theme = "system".into(); }
-    if !matches!(settings.display_metric.as_str(), "used" | "remaining") { settings.display_metric = "remaining".into(); }
+    if !matches!(settings.theme.as_str(), "system" | "dark" | "light") {
+        settings.theme = "system".into();
+    }
+    if !matches!(settings.display_metric.as_str(), "used" | "remaining") {
+        settings.display_metric = "remaining".into();
+    }
     if !valid_thresholds(settings.warn_percent, settings.critical_percent) {
         (settings.warn_percent, settings.critical_percent) = (20, 5);
     }
-    for providers in [&mut settings.hidden_providers, &mut settings.polling_disabled, &mut settings.muted_alerts] {
+    for providers in [
+        &mut settings.hidden_providers,
+        &mut settings.polling_disabled,
+        &mut settings.muted_alerts,
+    ] {
         providers.retain(|id| Provider::parse(id).is_some());
     }
     Ok(settings)
@@ -1010,8 +1018,13 @@ fn load_settings(path: &std::path::Path) -> (Settings, Option<M>) {
     };
     match result {
         Ok(s) => (s, None),
-        Err(e) => (Settings { save_accounts: Some(false), ..Settings::default() },
-            Some(M::preserved_settings(e))),
+        Err(e) => (
+            Settings {
+                save_accounts: Some(false),
+                ..Settings::default()
+            },
+            Some(M::preserved_settings(e)),
+        ),
     }
 }
 
@@ -1072,7 +1085,10 @@ fn preserve_invalid_settings(path: &std::path::Path) -> std::io::Result<Option<(
         }
     }
     if source.metadata()?.permissions().readonly() {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, M::from(T::SettingsReadOnly)));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            M::from(T::SettingsReadOnly),
+        ));
     }
     if large {
         // Drop the shared read handle before moving so Windows does not reject MoveFileExW.
@@ -1111,11 +1127,18 @@ fn preserve_invalid_settings(path: &std::path::Path) -> std::io::Result<Option<(
                 }
             }
         }
-        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, M::from(T::NoBackupName)));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            M::from(T::NoBackupName),
+        ));
     }
     for seq in 0u32..1000 {
         let backup = path.with_extension(format!("invalid-{seq}.json"));
-        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&backup) {
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+        {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             other => other?,
         };
@@ -1132,7 +1155,10 @@ fn preserve_invalid_settings(path: &std::path::Path) -> std::io::Result<Option<(
         }
         return Ok(Some((backup, false)));
     }
-    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, M::from(T::NoBackupName)))
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        M::from(T::NoBackupName),
+    ))
 }
 
 fn persist_settings_with(
@@ -1158,7 +1184,11 @@ fn persist_settings_with(
     Ok(moved_backup.map(|(path, _)| path))
 }
 
-fn persist_settings(settings: &Mutex<Settings>, path: &std::path::Path, change: impl FnOnce(&mut Settings)) -> Result<Option<PathBuf>, M> {
+fn persist_settings(
+    settings: &Mutex<Settings>,
+    path: &std::path::Path,
+    change: impl FnOnce(&mut Settings),
+) -> Result<Option<PathBuf>, M> {
     persist_settings_with(settings, path, change, accounts::write_atomic)
 }
 
@@ -1166,7 +1196,9 @@ fn persist_settings(settings: &Mutex<Settings>, path: &std::path::Path, change: 
 fn update_settings(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<(), M> {
     let state = app.state::<Shared>();
     let result = persist_settings(&state.settings, &state.settings_path, change);
-    if let Some(backup) = result? { *lock(&state.backup_notice) = Some(backup); }
+    if let Some(backup) = result? {
+        *lock(&state.backup_notice) = Some(backup);
+    }
     lock(&state.failed_window_migrations).on_settings_changed();
     Ok(())
 }
@@ -1196,16 +1228,6 @@ mod settings_tests {
     }
 
     #[test]
-    fn duplicate_refresh_preserves_the_started_request() {
-        let mut last = None;
-        record_manual_refresh(&mut last, 2, None);
-        record_manual_refresh(&mut last, 0, Some("in_flight"));
-        assert_eq!(last, Some(json!({"attempted":2,"skippedReason":null})));
-        record_manual_refresh(&mut last, 0, Some("read_error"));
-        assert_eq!(last.unwrap()["skippedReason"], "read_error");
-    }
-
-    #[test]
     fn tooltip_rounds_used_consistently_and_distinguishes_hidden_from_logged_out() {
         assert_eq!(describe(&json!({"utilization":71.4}), true), "72%");
         let hidden = json!({"provider":"codex", "taskbar":false, "authenticated":true});
@@ -1232,11 +1254,15 @@ mod settings_tests {
 
     #[test]
     fn releases_compare_semantic_versions_and_reject_unsafe_links() {
-        let (latest, _, available) = parse_release(br#"{"version":"v0.10.0","url":"https://shrimpdev.win/update"}"#).unwrap();
+        let (latest, _, available) =
+            parse_release(br#"{"version":"v0.10.0","url":"https://shrimpdev.win/update"}"#).unwrap();
         assert_eq!(latest, "0.10.0");
         assert!(available);
-        for body in [r#"{"version":"latest"}"#, r#"{"version":"1.0.0","url":"file:///etc"}"#,
-            r#"{"version":"1.0.0","url":"https://shrimpdev.win.example.invalid"}"#] {
+        for body in [
+            r#"{"version":"latest"}"#,
+            r#"{"version":"1.0.0","url":"file:///etc"}"#,
+            r#"{"version":"1.0.0","url":"https://shrimpdev.win.example.invalid"}"#,
+        ] {
             assert!(parse_release(body.as_bytes()).is_err());
         }
     }
@@ -1247,14 +1273,19 @@ mod settings_tests {
             "nested":{"path":r"C:\USERS\Another\folder", "number":1}});
         mask_diagnostics(&mut report);
         let encoded = report.to_string();
-        for personal in ["Some Name", "Another", "비밀@example.org"] { assert!(!encoded.contains(personal)); }
+        for personal in ["Some Name", "Another", "비밀@example.org"] {
+            assert!(!encoded.contains(personal));
+        }
         assert_eq!(report["nested"]["number"], 1);
     }
 
     #[test]
     fn quoted_startup_keeps_the_entire_executable_path_as_one_argument() {
         let exe = std::path::Path::new(r"C:\Program Files\Token Usage\token-usage.exe");
-        assert_eq!(quoted_startup_command(exe), std::ffi::OsStr::new(r#""C:\Program Files\Token Usage\token-usage.exe" --hidden"#));
+        assert_eq!(
+            quoted_startup_command(exe),
+            std::ffi::OsStr::new(r#""C:\Program Files\Token Usage\token-usage.exe" --hidden"#)
+        );
     }
 
     #[test]
@@ -1305,20 +1336,28 @@ mod settings_tests {
 
     #[test]
     fn language_migration_and_validation_preserve_existing_preferences() {
-        for input in [r#"{"widget":false}"#, r#"{"widget":false,"language":"unknown"}"#,
-            r#"{"widget":false,"language":42}"#] {
+        for input in [
+            r#"{"widget":false}"#,
+            r#"{"widget":false,"language":"unknown"}"#,
+            r#"{"widget":false,"language":42}"#,
+        ] {
             let settings = parse_settings(input.as_bytes()).unwrap();
             assert_eq!(settings.language, Language::System);
             assert_eq!(settings.readout_mode, ReadoutMode::Off);
         }
         for code in ["system", "en", "ko", "zh", "ja"] {
             let language = parse_language(code).unwrap();
-            let settings = Settings { language, ..Settings::default() };
+            let settings = Settings {
+                language,
+                ..Settings::default()
+            };
             let bytes = serde_json::to_vec(&settings).unwrap();
             assert_eq!(parse_settings(&bytes).unwrap().language, language);
             assert_eq!(json!(language), code);
         }
-        for code in ["", "EN", "fr", "zh-CN"] { assert!(parse_language(code).is_err()); }
+        for code in ["", "EN", "fr", "zh-CN"] {
+            assert!(parse_language(code).is_err());
+        }
     }
 
     #[test]
@@ -1327,7 +1366,10 @@ mod settings_tests {
             ("{}", ReadoutMode::Taskbar),
             (r#"{"widget":true}"#, ReadoutMode::Taskbar),
             (r#"{"widget":false}"#, ReadoutMode::Off),
-            (r#"{"widget":false,"readout_mode":"overlay"}"#, ReadoutMode::Overlay),
+            (
+                r#"{"widget":false,"readout_mode":"overlay"}"#,
+                ReadoutMode::Overlay,
+            ),
             (r#"{"widget":false,"readout_mode":"future"}"#, ReadoutMode::Off),
             (r#"{"readout_mode":123}"#, ReadoutMode::Taskbar),
         ] {
@@ -1366,10 +1408,22 @@ mod settings_tests {
         std::fs::write(&old, legacy).unwrap();
         std::fs::write(&path, "[]").unwrap();
         let cfg = paths::Config {
-            data: data.clone(), claude: vec![], codex: vec![], agy: vec![], default_claude_home: None,
-            agy_target: "r1-array-settings-fixture".into(), agy_running: || Ok(false), agy_cli: None,
-            cloud_code_hosts: vec![], userinfo_url: None, live_usage: false, custom_homes: Default::default(), allow_agy_cli: true, auto_discover: false,
-            login_settle_ms: 0, clock: Arc::new(clock::SystemClock),
+            data: data.clone(),
+            claude: vec![],
+            codex: vec![],
+            agy: vec![],
+            default_claude_home: None,
+            agy_target: "r1-array-settings-fixture".into(),
+            agy_running: || Ok(false),
+            agy_cli: None,
+            cloud_code_hosts: vec![],
+            userinfo_url: None,
+            live_usage: false,
+            custom_homes: Default::default(),
+            allow_agy_cli: true,
+            auto_discover: false,
+            login_settle_ms: 0,
+            clock: Arc::new(clock::SystemClock),
         };
         let (settings, notice) = load_settings(&path);
         let mut backend = backend::Backend::new(cfg, Arc::new(http::Reqwest::new()));
@@ -1379,8 +1433,14 @@ mod settings_tests {
         assert_eq!(std::fs::read(&old).unwrap(), legacy);
         assert!(!data.join("accounts").exists());
         assert_eq!(std::fs::read(&path).unwrap(), b"[]");
-        persist_settings(&Mutex::new(settings), &path, |s| s.readout_mode = ReadoutMode::Off).unwrap();
-        assert_eq!(std::fs::read(path.with_extension("invalid-0.json")).unwrap(), b"[]");
+        persist_settings(&Mutex::new(settings), &path, |s| {
+            s.readout_mode = ReadoutMode::Off
+        })
+        .unwrap();
+        assert_eq!(
+            std::fs::read(path.with_extension("invalid-0.json")).unwrap(),
+            b"[]"
+        );
     }
 
     #[test]
@@ -1394,7 +1454,10 @@ mod settings_tests {
             assert_eq!(s.save_accounts, Some(false));
             assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
             persist_settings(&Mutex::new(s), &path, |s| s.readout_mode = ReadoutMode::Off).unwrap();
-            assert!(std::fs::read_dir(tmp.path()).unwrap().flatten().any(|p| p.path() != path && std::fs::read_to_string(p.path()).unwrap() == bytes));
+            assert!(std::fs::read_dir(tmp.path())
+                .unwrap()
+                .flatten()
+                .any(|p| p.path() != path && std::fs::read_to_string(p.path()).unwrap() == bytes));
         }
         let bad = tmp.path().join("locked-directory");
         std::fs::create_dir(&bad).unwrap();
@@ -1412,7 +1475,10 @@ mod settings_tests {
         assert!(notice.is_some());
         let settings = Mutex::new(settings);
         persist_settings(&settings, &path, |s| s.interval_secs = 900).unwrap();
-        assert_eq!(std::fs::read(path.with_extension("invalid-0.json")).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read(path.with_extension("invalid-0.json")).unwrap(),
+            bytes
+        );
         let (saved, notice) = load_settings(&path);
         assert!(notice.is_none());
         assert_eq!((saved.interval_secs, saved.save_accounts), (900, Some(false)));
@@ -1431,13 +1497,21 @@ mod settings_tests {
         assert_eq!(parse_settings(b"{}").unwrap().interval_secs, 1800);
         for raw in [json!(30), json!(77), json!(-1), json!("300"), Value::Null] {
             assert!(!raw.as_u64().is_some_and(supported_interval));
-            let loaded = parse_settings(&serde_json::to_vec(&json!({"intervalSecs":raw,"notifications":false})).unwrap()).unwrap();
+            let loaded = parse_settings(
+                &serde_json::to_vec(&json!({"intervalSecs":raw,"notifications":false})).unwrap(),
+            )
+            .unwrap();
             assert_eq!(loaded.interval_secs, DEFAULT_INTERVAL_SECS);
             assert!(!loaded.notifications);
         }
         for secs in [0, 60, 120, 300, 900, 1800, 3600] {
             assert!(supported_interval(secs));
-            assert_eq!(parse_settings(&serde_json::to_vec(&json!({"intervalSecs":secs})).unwrap()).unwrap().interval_secs, secs);
+            assert_eq!(
+                parse_settings(&serde_json::to_vec(&json!({"intervalSecs":secs})).unwrap())
+                    .unwrap()
+                    .interval_secs,
+                secs
+            );
         }
     }
 
@@ -1496,7 +1570,10 @@ mod settings_tests {
         assert_eq!(clamp_aspect_max_height(f64::INFINITY, 1.0, Some(900)), None);
         assert_eq!(clamp_aspect_max_height(f64::NEG_INFINITY, 1.0, None), None);
         assert_eq!(clamp_aspect_max_height(1e20, 1.5, None), Some(i32::MAX as u32));
-        assert_eq!(clamp_aspect_max_height(0.0, 1.5, Some(u32::MAX)), Some(i32::MAX as u32));
+        assert_eq!(
+            clamp_aspect_max_height(0.0, 1.5, Some(u32::MAX)),
+            Some(i32::MAX as u32)
+        );
         assert_eq!(clamp_aspect_max_height(0.0, 1.5, Some(800)), Some(800));
         assert_eq!(clamp_aspect_max_height(500.0, 1.5, Some(900)), Some(750));
         assert_eq!(clamp_aspect_max_height(800.0, 1.5, Some(900)), Some(900));
@@ -1539,9 +1616,12 @@ mod settings_tests {
         let (loaded, notice) = load_settings(&path);
         assert!(notice.is_some());
         let settings = Mutex::new(loaded);
-        let result = persist_settings_with(&settings, &path, |s| s.interval_secs = 30, |_, _| {
-            Err(std::io::Error::other("simulated write failure"))
-        });
+        let result = persist_settings_with(
+            &settings,
+            &path,
+            |s| s.interval_secs = 30,
+            |_, _| Err(std::io::Error::other("simulated write failure")),
+        );
 
         assert!(result.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
@@ -1557,33 +1637,39 @@ fn valid_thresholds(warn: u8, critical: u8) -> bool {
 
 fn apply_appearance(s: &Settings) {
     taskbar::set_display_metric(s.display_metric == "used");
+    taskbar::set_alert_thresholds(s.warn_percent, s.critical_percent);
     taskbar::set_theme_override(match s.theme.as_str() {
-        "light" => Some(true), "dark" => Some(false), _ => None,
+        "light" => Some(true),
+        "dark" => Some(false),
+        _ => None,
     });
     taskbar::set_overlay_monitor(s.overlay_monitor);
 }
 
-async fn edit_preferences(app: AppHandle, change: impl FnOnce(&mut Settings) + Send + 'static) -> Result<Value, String> {
+async fn edit_preferences(
+    app: AppHandle,
+    change: impl FnOnce(&mut Settings) + Send + 'static,
+) -> Result<Value, String> {
     edit_preferences_if(app, |_| Ok(()), change).await
 }
 
-async fn edit_preferences_if(app: AppHandle, validate: impl FnOnce(&Settings) -> Result<(), M> + Send + 'static,
-    change: impl FnOnce(&mut Settings) + Send + 'static) -> Result<Value, String> {
+async fn edit_preferences_if(
+    app: AppHandle,
+    validate: impl FnOnce(&Settings) -> Result<(), M> + Send + 'static,
+    change: impl FnOnce(&mut Settings) + Send + 'static,
+) -> Result<Value, String> {
     blocking(move || {
         let state = app.state::<Shared>();
         let _transaction = lock(&state.settings_lock);
         validate(&lock(&state.settings))?;
         update_settings(&app, change)?;
         let prefs = settings(&app);
-        {
-            let mut backend = lock(&state.backend);
-            backend.config.allow_agy_cli = prefs.allow_agy_cli;
-            backend.polling_disabled = prefs.polling_disabled.iter().filter_map(|s| Provider::parse(s)).collect();
-        }
+        prefs.apply_refresh_preferences(&mut lock(&state.backend));
         apply_appearance(&prefs);
         let _ = state.wake.send(PollWake::Replan);
         Ok(publish(&app))
-    }).await
+    })
+    .await
 }
 
 fn parse_hidden_providers(hidden: Option<Vec<String>>) -> Result<Option<BTreeSet<String>>, M> {
@@ -1593,7 +1679,9 @@ fn parse_hidden_providers(hidden: Option<Vec<String>>) -> Result<Option<BTreeSet
         Provider::parse(&id).ok_or(T::InvalidProvider)?;
         set.insert(id);
     }
-    if set.len() == Provider::ALL.len() { return Err(T::InvalidItem.into()); }
+    if set.len() == Provider::ALL.len() {
+        return Err(T::InvalidItem.into());
+    }
     Ok(Some(set))
 }
 
@@ -1602,63 +1690,93 @@ fn onboarding_validates_optional_hidden_providers() {
     let parse_ids = |ids: &[&str]| parse_hidden_providers(Some(ids.iter().map(|s| s.to_string()).collect()));
     assert_eq!(parse_hidden_providers(None), Ok(None));
     assert_eq!(parse_ids(&[]), Ok(Some(BTreeSet::new())));
-    assert_eq!(parse_ids(&["agy", "claude", "agy"]), Ok(Some(BTreeSet::from(["agy".into(), "claude".into()]))));
+    assert_eq!(
+        parse_ids(&["agy", "claude", "agy"]),
+        Ok(Some(BTreeSet::from(["agy".into(), "claude".into()])))
+    );
     assert_eq!(parse_ids(&["other"]), Err(T::InvalidProvider.into()));
     assert_eq!(parse_ids(&["claude", "codex", "agy"]), Err(T::InvalidItem.into()));
 }
 
 #[tauri::command]
-async fn complete_onboarding(notifications: bool, reset_alerts: bool, account_saving: bool, allow_agy_cli: bool,
-    interval_secs: u64, hidden_providers: Option<Vec<String>>, app: AppHandle) -> Result<Value, String> {
-    if !supported_interval(interval_secs) { return Err(T::InvalidInterval.get().into()); }
+async fn complete_onboarding(
+    notifications: bool,
+    reset_alerts: bool,
+    account_saving: bool,
+    allow_agy_cli: bool,
+    interval_secs: u64,
+    hidden_providers: Option<Vec<String>>,
+    app: AppHandle,
+) -> Result<Value, String> {
+    if !supported_interval(interval_secs) {
+        return Err(T::InvalidInterval.get().into());
+    }
     let hidden = parse_hidden_providers(hidden_providers).map_err(|_| T::InvalidItem.get())?;
     blocking(move || {
         let state = app.state::<Shared>();
         let _transaction = lock(&state.settings_lock);
-        if settings(&app).onboarding_completed == Some(true) { return Ok(publish(&app)); }
+        if settings(&app).onboarding_completed == Some(true) {
+            return Ok(publish(&app));
+        }
         update_settings(&app, |s| {
             s.notifications = notifications;
             s.reset_alerts = reset_alerts;
             s.save_accounts = Some(account_saving);
             s.allow_agy_cli = allow_agy_cli;
             s.interval_secs = interval_secs;
-            if let Some(hidden) = hidden { s.hidden_providers = hidden; }
+            if let Some(hidden) = hidden {
+                s.hidden_providers = hidden;
+            }
             s.onboarding_completed = Some(true);
         })?;
+        let prefs = settings(&app);
         {
             let mut backend = lock(&state.backend);
+            prefs.apply_refresh_preferences(&mut backend);
             backend.remote_enabled = true;
-            backend.config.allow_agy_cli = allow_agy_cli;
             backend.saving = account_saving;
-            backend.interval_secs = interval_secs;
         }
-        for (secs, item) in &state.interval_items { let _ = item.set_checked(*secs == interval_secs); }
-        let hidden = settings(&app).hidden_providers;
-        let visible: Vec<_> = Provider::ALL.into_iter().filter(|p| !hidden.contains(p.id())).collect();
+        for (secs, item) in &state.interval_items {
+            let _ = item.set_checked(*secs == interval_secs);
+        }
         drop(_transaction);
-        publish(&app);
-        let status = refresh(&app, &visible, Refresh::Requested(true));
+        let status = refresh(&app, None, Refresh::Requested(true));
         let _ = state.wake.send(PollWake::Replan);
         Ok(status)
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
 async fn set_display_metric(metric: String, app: AppHandle) -> Result<Value, String> {
-    if !matches!(metric.as_str(), "remaining" | "used") { return Err(T::InvalidMetric.get().into()); }
+    if !matches!(metric.as_str(), "remaining" | "used") {
+        return Err(T::InvalidMetric.get().into());
+    }
     edit_preferences(app, move |s| s.display_metric = metric).await
 }
 
 #[tauri::command]
 async fn set_theme(theme: String, app: AppHandle) -> Result<Value, String> {
-    if !matches!(theme.as_str(), "system" | "light" | "dark") { return Err(T::InvalidTheme.get().into()); }
+    if !matches!(theme.as_str(), "system" | "light" | "dark") {
+        return Err(T::InvalidTheme.get().into());
+    }
     edit_preferences(app, move |s| s.theme = theme).await
 }
 
 #[tauri::command]
-async fn set_alert_thresholds(warn_percent: u8, critical_percent: u8, app: AppHandle) -> Result<Value, String> {
-    if !valid_thresholds(warn_percent, critical_percent) { return Err(T::InvalidThreshold.get().into()); }
-    edit_preferences(app, move |s| { s.warn_percent = warn_percent; s.critical_percent = critical_percent; }).await
+async fn set_alert_thresholds(
+    warn_percent: u8,
+    critical_percent: u8,
+    app: AppHandle,
+) -> Result<Value, String> {
+    if !valid_thresholds(warn_percent, critical_percent) {
+        return Err(T::InvalidThreshold.get().into());
+    }
+    edit_preferences(app, move |s| {
+        s.warn_percent = warn_percent;
+        s.critical_percent = critical_percent;
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1667,7 +1785,11 @@ async fn set_allow_agy_cli(enabled: bool, app: AppHandle) -> Result<Value, Strin
 }
 
 fn validate_visibility(s: &Settings, provider: Provider, hidden: Option<bool>) -> Result<(), M> {
-    if hidden == Some(true) && !Provider::ALL.iter().any(|&p| p != provider && !s.hidden_providers.contains(p.id())) {
+    if hidden == Some(true)
+        && !Provider::ALL
+            .iter()
+            .any(|&p| p != provider && !s.hidden_providers.contains(p.id()))
+    {
         return Err(T::InvalidItem.into());
     }
     Ok(())
@@ -1681,23 +1803,45 @@ fn provider_options_keep_at_least_one_known_service_visible() {
         s.hidden_providers.insert(provider.id().into());
     }
     assert_eq!(validate_visibility(&s, Provider::Codex, Some(true)), Ok(()));
-    assert_eq!(validate_visibility(&s, Provider::Agy, Some(true)), Err(T::InvalidItem.into()));
+    assert_eq!(
+        validate_visibility(&s, Provider::Agy, Some(true)),
+        Err(T::InvalidItem.into())
+    );
     assert_eq!(validate_visibility(&s, Provider::Agy, None), Ok(()));
     assert_eq!(validate_visibility(&s, Provider::Claude, Some(false)), Ok(()));
 }
 
 #[tauri::command]
-async fn set_provider_options(provider: String, hidden: Option<bool>, polling_enabled: Option<bool>, alerts_muted: Option<bool>, app: AppHandle) -> Result<Value, String> {
+async fn set_provider_options(
+    provider: String,
+    hidden: Option<bool>,
+    polling_enabled: Option<bool>,
+    alerts_muted: Option<bool>,
+    app: AppHandle,
+) -> Result<Value, String> {
     let p = parse(&provider)?;
-    edit_preferences_if(app, move |s| validate_visibility(s, p, hidden), move |s| {
-        for (set, selected) in [(&mut s.hidden_providers, hidden), (&mut s.polling_disabled, polling_enabled.map(|v| !v)), (&mut s.muted_alerts, alerts_muted)] {
-            match selected {
-                Some(true) => { set.insert(p.id().to_string()); }
-                Some(false) => { set.remove(p.id()); }
-                None => {}
+    edit_preferences_if(
+        app,
+        move |s| validate_visibility(s, p, hidden),
+        move |s| {
+            for (set, selected) in [
+                (&mut s.hidden_providers, hidden),
+                (&mut s.polling_disabled, polling_enabled.map(|v| !v)),
+                (&mut s.muted_alerts, alerts_muted),
+            ] {
+                match selected {
+                    Some(true) => {
+                        set.insert(p.id().to_string());
+                    }
+                    Some(false) => {
+                        set.remove(p.id());
+                    }
+                    None => {}
+                }
             }
-        }
-    }).await
+        },
+    )
+    .await
 }
 
 fn valid_alias(alias: &str) -> bool {
@@ -1705,7 +1849,12 @@ fn valid_alias(alias: &str) -> bool {
 }
 
 #[tauri::command]
-async fn set_account_alias(provider: String, id: String, alias: Option<String>, app: AppHandle) -> Result<Value, String> {
+async fn set_account_alias(
+    provider: String,
+    id: String,
+    alias: Option<String>,
+    app: AppHandle,
+) -> Result<Value, String> {
     let provider = parse(&provider)?;
     if id.is_empty() || id.len() > 512 || alias.as_deref().is_some_and(|a| !valid_alias(a)) {
         return Err(T::InvalidItem.get().into());
@@ -1713,34 +1862,51 @@ async fn set_account_alias(provider: String, id: String, alias: Option<String>, 
     edit_preferences(app, move |s| {
         let key = format!("{}:{id}", provider.id());
         match alias.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-            Some(alias) => { s.account_aliases.insert(key, alias.into()); }
-            None => { s.account_aliases.remove(&key); }
+            Some(alias) => {
+                s.account_aliases.insert(key, alias.into());
+            }
+            None => {
+                s.account_aliases.remove(&key);
+            }
         }
-    }).await
+    })
+    .await
 }
 
 fn choose_folder(app: &AppHandle) -> Result<Option<PathBuf>, String> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::{
         System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED},
-        UI::Shell::{SHBrowseForFolderW, SHGetPathFromIDListEx, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW},
+        UI::Shell::{
+            SHBrowseForFolderW, SHGetPathFromIDListEx, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
+        },
     };
-    let owner = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map_or(std::ptr::null_mut(), |h| h.0);
+    let owner = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map_or(std::ptr::null_mut(), |h| h.0);
     unsafe {
-        if CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) < 0 { return Err(T::InvalidFolder.get().into()); }
+        if CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+            return Err(T::InvalidFolder.get().into());
+        }
         let mut info: BROWSEINFOW = std::mem::zeroed();
         let mut display = [0u16; 260];
         info.hwndOwner = owner;
         info.pszDisplayName = display.as_mut_ptr();
         info.ulFlags = BIF_NEWDIALOGSTYLE | BIF_RETURNONLYFSDIRS;
         let item = SHBrowseForFolderW(&info);
-        let result = if item.is_null() { Ok(None) } else {
+        let result = if item.is_null() {
+            Ok(None)
+        } else {
             let mut buf = vec![0u16; 32768];
             let ok = SHGetPathFromIDListEx(item, buf.as_mut_ptr(), buf.len() as u32, 0);
             CoTaskMemFree(item.cast());
             let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-            if ok == 0 { Err(T::InvalidFolder.get().into()) }
-            else { Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])))) }
+            if ok == 0 {
+                Err(T::InvalidFolder.get().into())
+            } else {
+                Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len]))))
+            }
         };
         CoUninitialize();
         result
@@ -1748,9 +1914,11 @@ fn choose_folder(app: &AppHandle) -> Result<Option<PathBuf>, String> {
 }
 
 fn configure_homes(backend: &mut backend::Backend, settings: &Settings) {
-    backend.config.custom_homes = settings.custom_homes.iter().filter_map(|(key, paths)| {
-        Some((Provider::parse(key)?, paths.iter().map(PathBuf::from).collect()))
-    }).collect();
+    backend.config.custom_homes = settings
+        .custom_homes
+        .iter()
+        .filter_map(|(key, paths)| Some((Provider::parse(key)?, paths.iter().map(PathBuf::from).collect())))
+        .collect();
     backend.config.rediscover();
 }
 
@@ -1760,20 +1928,28 @@ async fn add_custom_home(provider: String, path: Option<String>, app: AppHandle)
     blocking(move || {
         let dir = match path {
             Some(value) => PathBuf::from(value),
-            None => match choose_folder(&app)? { Some(dir) => dir, None => return Ok(publish(&app)) },
+            None => match choose_folder(&app)? {
+                Some(dir) => dir,
+                None => return Ok(publish(&app)),
+            },
         };
-        if !dir.is_absolute() || !dir.is_dir() { return Err(T::InvalidFolder.get().into()); }
+        if !dir.is_absolute() || !dir.is_dir() {
+            return Err(T::InvalidFolder.get().into());
+        }
         let dir = std::fs::canonicalize(dir).map_err(|_| T::InvalidFolder.get())?;
         let path = paths::display(&dir);
         let state = app.state::<Shared>();
         let _transaction = lock(&state.settings_lock);
         update_settings(&app, |s| {
             let homes = s.custom_homes.entry(provider.id().to_string()).or_default();
-            if !homes.iter().any(|h| paths::same_display(h, &path)) { homes.push(path); }
+            if !homes.iter().any(|h| paths::same_display(h, &path)) {
+                homes.push(path);
+            }
         })?;
         configure_homes(&mut lock(&state.backend), &settings(&app));
         Ok(publish(&app))
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1783,21 +1959,34 @@ async fn remove_custom_home(provider: String, path: String, app: AppHandle) -> R
         let state = app.state::<Shared>();
         let _transaction = lock(&state.settings_lock);
         update_settings(&app, |s| {
-            if let Some(items) = s.custom_homes.get_mut(provider.id()) { items.retain(|p| !paths::same_display(p, &path)); }
-            if s.home_pins.get(provider.id()).is_some_and(|p| paths::same_display(p, &path)) { s.home_pins.remove(provider.id()); }
+            if let Some(items) = s.custom_homes.get_mut(provider.id()) {
+                items.retain(|p| !paths::same_display(p, &path));
+            }
+            if s.home_pins
+                .get(provider.id())
+                .is_some_and(|p| paths::same_display(p, &path))
+            {
+                s.home_pins.remove(provider.id());
+            }
         })?;
         let prefs = settings(&app);
         {
             let mut backend = lock(&state.backend);
             configure_homes(&mut backend, &prefs);
-            if !prefs.home_pins.contains_key(provider.id()) { backend.pins.remove(&provider); }
+            if !prefs.home_pins.contains_key(provider.id()) {
+                backend.pins.remove(&provider);
+            }
         }
         Ok(publish(&app))
-    }).await
+    })
+    .await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Shortcut { modifiers: u32, key: u32 }
+struct Shortcut {
+    modifiers: u32,
+    key: u32,
+}
 
 impl Shortcut {
     fn parse(text: &str) -> Result<Self, String> {
@@ -1807,16 +1996,31 @@ impl Shortcut {
         let mut modifiers = 0;
         for part in parts {
             let bit = match part.to_ascii_lowercase().as_str() {
-                "ctrl" | "control" => MOD_CONTROL, "alt" => MOD_ALT, "shift" => MOD_SHIFT, "win" => MOD_WIN,
+                "ctrl" | "control" => MOD_CONTROL,
+                "alt" => MOD_ALT,
+                "shift" => MOD_SHIFT,
+                "win" => MOD_WIN,
                 _ => return Err(T::InvalidShortcut.get().into()),
             };
-            if modifiers & bit != 0 { return Err(T::InvalidShortcut.get().into()); }
+            if modifiers & bit != 0 {
+                return Err(T::InvalidShortcut.get().into());
+            }
             modifiers |= bit;
         }
-        let vk = if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() { u32::from(key.as_bytes()[0]) }
-            else if let Some(n) = key.strip_prefix('F').and_then(|k| k.parse::<u32>().ok()).filter(|n| (1..=24).contains(n)) { 0x70 + n - 1 }
-            else { return Err(T::InvalidShortcut.get().into()); };
-        if modifiers == 0 { return Err(T::InvalidShortcut.get().into()); }
+        let vk = if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() {
+            u32::from(key.as_bytes()[0])
+        } else if let Some(n) = key
+            .strip_prefix('F')
+            .and_then(|k| k.parse::<u32>().ok())
+            .filter(|n| (1..=24).contains(n))
+        {
+            0x70 + n - 1
+        } else {
+            return Err(T::InvalidShortcut.get().into());
+        };
+        if modifiers == 0 {
+            return Err(T::InvalidShortcut.get().into());
+        }
         Ok(Self { modifiers, key: vk })
     }
 }
@@ -1829,30 +2033,49 @@ struct RegisteredShortcut {
 
 impl RegisteredShortcut {
     fn start(app: &AppHandle, shortcut: Shortcut) -> Result<Self, String> {
-        use windows_sys::Win32::{System::Threading::GetCurrentThreadId,
-            UI::{Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT},
-            WindowsAndMessaging::{GetMessageW, PeekMessageW, PM_NOREMOVE, WM_HOTKEY}}};
-        if app.state::<Shared>().fixture { return Ok(Self { shortcut, thread: 0, worker: None }); }
+        use windows_sys::Win32::{
+            System::Threading::GetCurrentThreadId,
+            UI::{
+                Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT},
+                WindowsAndMessaging::{GetMessageW, PeekMessageW, PM_NOREMOVE, WM_HOTKEY},
+            },
+        };
+        if app.state::<Shared>().fixture {
+            return Ok(Self {
+                shortcut,
+                thread: 0,
+                worker: None,
+            });
+        }
         let (tx, rx) = mpsc::sync_channel(1);
         let app = app.clone();
-        let worker = std::thread::Builder::new().name("global-shortcut".into()).spawn(move || unsafe {
-            let hwnd = std::ptr::null_mut();
-            let mut msg = std::mem::zeroed();
-            PeekMessageW(&mut msg, hwnd, 0, 0, PM_NOREMOVE);
-            if RegisterHotKey(hwnd, 1, shortcut.modifiers | MOD_NOREPEAT, shortcut.key) == 0 { return; }
-            if tx.send(GetCurrentThreadId()).is_ok() {
-                drop(tx);
-                while GetMessageW(&mut msg, hwnd, 0, 0) > 0 {
-                    if msg.message == WM_HOTKEY && msg.wParam == 1 {
-                        let handle = app.clone();
-                        let _ = app.run_on_main_thread(move || toggle(&handle, flyout::Anchor::Tray));
+        let worker = std::thread::Builder::new()
+            .name("global-shortcut".into())
+            .spawn(move || unsafe {
+                let hwnd = std::ptr::null_mut();
+                let mut msg = std::mem::zeroed();
+                PeekMessageW(&mut msg, hwnd, 0, 0, PM_NOREMOVE);
+                if RegisterHotKey(hwnd, 1, shortcut.modifiers | MOD_NOREPEAT, shortcut.key) == 0 {
+                    return;
+                }
+                if tx.send(GetCurrentThreadId()).is_ok() {
+                    drop(tx);
+                    while GetMessageW(&mut msg, hwnd, 0, 0) > 0 {
+                        if msg.message == WM_HOTKEY && msg.wParam == 1 {
+                            let handle = app.clone();
+                            let _ = app.run_on_main_thread(move || toggle(&handle, flyout::Anchor::Tray));
+                        }
                     }
                 }
-            }
-            UnregisterHotKey(hwnd, 1);
-        }).map_err(|_| T::InvalidShortcut.get())?;
+                UnregisterHotKey(hwnd, 1);
+            })
+            .map_err(|_| T::InvalidShortcut.get())?;
         let thread = rx.recv().map_err(|_| T::InvalidShortcut.get())?;
-        Ok(Self { shortcut, thread, worker: Some(worker) })
+        Ok(Self {
+            shortcut,
+            thread,
+            worker: Some(worker),
+        })
     }
 }
 
@@ -1860,7 +2083,9 @@ impl Drop for RegisteredShortcut {
     fn drop(&mut self) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
         if self.thread != 0 && unsafe { PostThreadMessageW(self.thread, WM_QUIT, 0, 0) } != 0 {
-            if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
         }
     }
 }
@@ -1873,27 +2098,43 @@ async fn set_global_shortcut(shortcut: Option<String>, app: AppHandle) -> Result
         let _transaction = lock(&state.settings_lock);
         let mut active = lock(&state.shortcut);
         let changed = active.as_ref().map(|r| r.shortcut) != keys;
-        let replacement = if changed { keys.map(|keys| RegisteredShortcut::start(&app, keys)).transpose()? } else { None };
+        let replacement = if changed {
+            keys.map(|keys| RegisteredShortcut::start(&app, keys))
+                .transpose()?
+        } else {
+            None
+        };
         update_settings(&app, |s| s.global_shortcut = shortcut)?;
-        if changed { *active = replacement; }
+        if changed {
+            *active = replacement;
+        }
         drop(active);
         Ok(publish(&app))
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
 async fn set_overlay_monitor(monitor: Option<usize>, app: AppHandle) -> Result<Value, String> {
-    if monitor.is_some_and(|index| !taskbar::list_monitors().iter().any(|m| m.index == index)) { return Err(T::InvalidItem.get().into()); }
+    if monitor.is_some_and(|index| !taskbar::list_monitors().iter().any(|m| m.index == index)) {
+        return Err(T::InvalidItem.get().into());
+    }
     edit_preferences(app, move |s| s.overlay_monitor = monitor).await
 }
 
 #[tauri::command]
 async fn set_window_pinned(pinned: bool, app: AppHandle) -> Result<Value, String> {
-    blocking(move || { flyout::set_pinned(pinned); Ok(publish(&app)) }).await
+    blocking(move || {
+        flyout::set_pinned(pinned);
+        Ok(publish(&app))
+    })
+    .await
 }
 
 #[tauri::command]
-fn set_dialog_open(open: bool) { flyout::set_dialog_open(open); }
+fn set_dialog_open(open: bool) {
+    flyout::set_dialog_open(open);
+}
 
 #[tauri::command]
 async fn discard_recovery(provider: String, app: AppHandle) -> Result<Value, String> {
@@ -1903,7 +2144,8 @@ async fn discard_recovery(provider: String, app: AppHandle) -> Result<Value, Str
         let _change = state.account_changes.start(provider)?;
         lock(&state.backend).discard_recovery(provider)?;
         Ok(publish(&app))
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1912,31 +2154,48 @@ async fn clear_leftover_accounts(app: AppHandle) -> Result<Value, String> {
         let state = app.state::<Shared>();
         let _transaction = lock(&state.settings_lock);
         let mut backend = lock(&state.backend);
-        if backend.saving { return Err(T::InvalidItem.get().into()); }
+        if backend.saving {
+            return Err(T::InvalidItem.get().into());
+        }
         let result = backend.clear_accounts();
         drop(backend);
         let status = publish(&app);
         result?;
         Ok(status)
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
-fn quit_app(app: AppHandle) { quit(&app); }
+fn quit_app(app: AppHandle) {
+    quit(&app);
+}
 
 #[tauri::command]
 async fn open_login_terminal(provider: String, app: AppHandle) -> Result<(), String> {
-    let cmd = match parse(&provider)? { Provider::Claude => "claude", Provider::Codex => "codex login", Provider::Agy => "agy" };
+    let cmd = match parse(&provider)? {
+        Provider::Claude => "claude",
+        Provider::Codex => "codex login",
+        Provider::Agy => "agy",
+    };
     blocking(move || {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
-        if app.state::<Shared>().fixture { return Ok(()); }
+        if app.state::<Shared>().fixture {
+            return Ok(());
+        }
         let root = std::env::var_os("SystemRoot").ok_or(T::OpenTerminalFailed.get())?;
-        std::process::Command::new(PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
-            .args(["-NoLogo", "-NoProfile", "-NoExit", "-Command", cmd])
-            .current_dir(dirs::home_dir().ok_or(T::OpenTerminalFailed.get())?)
-            .creation_flags(CREATE_NEW_CONSOLE).spawn().map(|_| ()).map_err(|_| T::OpenTerminalFailed.get().into())
-    }).await
+        std::process::Command::new(
+            PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        )
+        .args(["-NoLogo", "-NoProfile", "-NoExit", "-Command", cmd])
+        .current_dir(dirs::home_dir().ok_or(T::OpenTerminalFailed.get())?)
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| T::OpenTerminalFailed.get().into())
+    })
+    .await
 }
 
 const UPDATE_FEED: &str = "https://shrimpdev.win/downloads/token-usage/latest.json";
@@ -1944,27 +2203,50 @@ const UPDATE_FEED: &str = "https://shrimpdev.win/downloads/token-usage/latest.js
 fn latest_release(endpoint: &str) -> Result<(String, String, bool), String> {
     use std::io::Read;
     let err = || T::UpdateCheckFailed.get().to_owned();
-    let client = reqwest::blocking::Client::builder().timeout(http::TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none()).build().map_err(|_| err())?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(http::TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| err())?;
     let endpoint = paths::allowed_override_url(endpoint).ok_or_else(err)?;
-    let response = client.get(endpoint).send().and_then(|r| r.error_for_status()).map_err(|_| err())?;
-    if !response.status().is_success() { return Err(err()); }
+    let response = client
+        .get(endpoint)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|_| err())?;
+    if !response.status().is_success() {
+        return Err(err());
+    }
     let mut bytes = Vec::new();
     response.take(65537).read_to_end(&mut bytes).map_err(|_| err())?;
-    if bytes.len() > 65536 { return Err(err()); }
+    if bytes.len() > 65536 {
+        return Err(err());
+    }
     parse_release(&bytes)
 }
 
 fn parse_release(bytes: &[u8]) -> Result<(String, String, bool), String> {
     let err = || T::UpdateCheckFailed.get().to_owned();
     let feed: Value = serde_json::from_slice(bytes).map_err(|_| err())?;
-    let version = feed["version"].as_str().or(feed["latest"].as_str()).or(feed["tag_name"].as_str()).ok_or_else(err)?;
+    let version = feed["version"]
+        .as_str()
+        .or(feed["latest"].as_str())
+        .or(feed["tag_name"].as_str())
+        .ok_or_else(err)?;
     let latest = semver::Version::parse(version.trim_start_matches('v')).map_err(|_| err())?;
     let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|_| err())?;
-    let link = feed["url"].as_str().or(feed["html_url"].as_str()).unwrap_or("https://shrimpdev.win");
+    let link = feed["url"]
+        .as_str()
+        .or(feed["html_url"].as_str())
+        .unwrap_or("https://shrimpdev.win");
     let url = reqwest::Url::parse(link).map_err(|_| err())?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
-        || !matches!(url.host_str(), Some("shrimpdev.win" | "github.com")) { return Err(err()); }
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !matches!(url.host_str(), Some("shrimpdev.win" | "github.com"))
+    {
+        return Err(err());
+    }
     Ok((latest.to_string(), url.into(), latest > current))
 }
 
@@ -1976,12 +2258,17 @@ async fn check_for_updates(app: AppHandle) -> Result<Value, String> {
         let mut info = json!({"current":env!("CARGO_PKG_VERSION"), "latest":null, "url":null, "error":null,
             "available":false, "checkedAt":accounts::iso(accounts::now_ms())});
         match result {
-            Ok((version, url, newer)) => { info["latest"] = json!(version); info["url"] = json!(url); info["available"] = json!(newer); }
+            Ok((version, url, newer)) => {
+                info["latest"] = json!(version);
+                info["url"] = json!(url);
+                info["available"] = json!(newer);
+            }
             Err(error) => info["error"] = json!(error),
         }
         *lock(&app.state::<Shared>().update_info) = Some(info);
         Ok(publish(&app))
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1989,7 +2276,7 @@ async fn get_status(force: bool, provider: Option<String>, app: AppHandle) -> Re
     blocking(move || {
         let provider = provider.as_deref().map(parse).transpose()?;
         if force {
-            return Ok(refresh(&app, provider.as_ref().map_or(&Provider::ALL[..], std::slice::from_ref), Refresh::Requested(true)));
+            return Ok(refresh(&app, provider, Refresh::Requested(true)));
         }
         Ok(publish(&app))
     })
@@ -2001,7 +2288,9 @@ async fn check_saved_accounts(provider: String, app: AppHandle) -> Result<Value,
     let provider = parse(&provider)?;
     blocking(move || {
         let state = app.state::<Shared>();
-        if provider == Provider::Codex { prepare_codex_read(&state); }
+        if provider == Provider::Codex {
+            prepare_codex_read(&state);
+        }
         let (active_work, saved_jobs, saved_context) = {
             let mut backend = lock(&state.backend);
             let active_work = backend.begin_current_saved_check(provider);
@@ -2010,11 +2299,14 @@ async fn check_saved_accounts(provider: String, app: AppHandle) -> Result<Value,
                 .map(|(_, ticket)| ticket.account().to_owned())
                 .or_else(|| backend.active_in_flight_key(provider).map(str::to_owned));
             let saved_jobs = backend.begin_saved_accounts_check_except(provider, skip_key.as_deref());
-            let saved_context = (!saved_jobs.is_empty()).then(|| (backend.http.clone(), backend.config.clone()));
+            let saved_context =
+                (!saved_jobs.is_empty()).then(|| (backend.http.clone(), backend.config.clone()));
             (active_work, saved_jobs, saved_context)
         };
         let mut status = publish(&app);
-        if let Some(job) = active_work { run_job(&app, job); }
+        if let Some(job) = active_work {
+            run_job(&app, job);
+        }
         if let Some((http, config)) = saved_context {
             if !run_saved_accounts_check(&app, provider, http, config, saved_jobs) {
                 lock(&state.backend).finish_saved_accounts_check(provider, Vec::new());
@@ -2022,13 +2314,19 @@ async fn check_saved_accounts(provider: String, app: AppHandle) -> Result<Value,
             }
         }
         Ok(status)
-    }).await
+    })
+    .await
 }
 
 /// Switch accounts. Returns as soon as the local switch is done; the new account's limits
 /// arrive with the next pushed status.
 #[tauri::command]
-async fn switch_account(provider: String, id: String, expected: accounts::ExpectedLogin, app: AppHandle) -> Result<Value, String> {
+async fn switch_account(
+    provider: String,
+    id: String,
+    expected: accounts::ExpectedLogin,
+    app: AppHandle,
+) -> Result<Value, String> {
     let provider = parse(&provider)?;
     blocking(move || {
         let state = app.state::<Shared>();
@@ -2058,7 +2356,12 @@ async fn recover_switch(provider: String, app: AppHandle) -> Result<Value, Strin
 }
 
 #[tauri::command]
-async fn remove_account(provider: String, id: String, expected: accounts::ExpectedLogin, app: AppHandle) -> Result<Value, String> {
+async fn remove_account(
+    provider: String,
+    id: String,
+    expected: accounts::ExpectedLogin,
+    app: AppHandle,
+) -> Result<Value, String> {
     let provider = parse(&provider)?;
     blocking(move || {
         let state = app.state::<Shared>();
@@ -2079,7 +2382,9 @@ async fn set_account_saving(enabled: bool, app: AppHandle) -> Result<Value, Stri
         let state = app.state::<Shared>().inner().clone();
         let _transaction = lock(&state.settings_lock);
         if enabled {
-            if !lock(&state.backend).remote_enabled { return Err(T::InvalidItem.get().into()); }
+            if !lock(&state.backend).remote_enabled {
+                return Err(T::InvalidItem.get().into());
+            }
             update_settings(&app, |s| s.save_accounts = Some(true))?;
             lock(&state.backend).saving = true;
         } else {
@@ -2097,8 +2402,15 @@ async fn set_account_saving(enabled: bool, app: AppHandle) -> Result<Value, Stri
             }
         }
         let status = publish(&app);
-        if enabled && status["providers"].as_array().into_iter().flatten().any(|p|
-            p["provider"] == "agy" && p["commandSource"]["activeAccountId"].as_str().is_some_and(|id| id.starts_with("refresh:"))) {
+        if enabled
+            && status["providers"].as_array().into_iter().flatten().any(|p| {
+                p["provider"] == "agy"
+                    && p["hidden"] != true
+                    && p["commandSource"]["activeAccountId"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("refresh:"))
+            })
+        {
             trigger(&app, Provider::Agy, Refresh::Requested(true));
         }
         Ok(status)
@@ -2124,7 +2436,11 @@ async fn set_taskbar(provider: String, visible: bool, app: AppHandle) -> Result<
 
 /// `window` None = follow the lowest remaining window.
 #[tauri::command]
-async fn set_taskbar_window(provider: String, window: Option<String>, app: AppHandle) -> Result<Value, String> {
+async fn set_taskbar_window(
+    provider: String,
+    window: Option<String>,
+    app: AppHandle,
+) -> Result<Value, String> {
     let provider = parse(&provider)?;
     if window.as_ref().is_some_and(|w| w.len() > 200) {
         return Err(T::InvalidItem.get().into());
@@ -2133,8 +2449,13 @@ async fn set_taskbar_window(provider: String, window: Option<String>, app: AppHa
         let state = app.state::<Shared>();
         let _change = state.account_changes.start(provider)?;
         let snapshot = lock(&state.backend).snapshot();
-        let account = snapshot["providers"].as_array().into_iter().flatten().find(|p| p["provider"] == provider.id())
-            .and_then(|p| p["activeAccountId"].as_str()).map(|id| format!("{}:{id}", provider.id()));
+        let account = snapshot["providers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["provider"] == provider.id())
+            .and_then(|p| p["activeAccountId"].as_str())
+            .map(|id| format!("{}:{id}", provider.id()));
         update_settings(&app, |s| {
             if let Some(id) = &window {
                 s.taskbar_window.insert(provider.id().into(), id.clone());
@@ -2163,7 +2484,14 @@ async fn set_home_pin(provider: String, home: Option<String>, app: AppHandle) ->
             let mut backend = lock(&state.backend);
             let before = backend.pins.clone();
             backend.set_pin(provider, home.as_deref())?;
-            update_settings(&app, |s| s.home_pins = backend.pins.iter().map(|(p, h)| (p.id().to_string(), paths::display(h))).collect()).inspect_err(|_| backend.pins = before)?;
+            update_settings(&app, |s| {
+                s.home_pins = backend
+                    .pins
+                    .iter()
+                    .map(|(p, h)| (p.id().to_string(), paths::display(h)))
+                    .collect()
+            })
+            .inspect_err(|_| backend.pins = before)?;
         }
         trigger(&app, provider, Refresh::Requested(true));
         Ok(publish(&app))
@@ -2171,7 +2499,12 @@ async fn set_home_pin(provider: String, home: Option<String>, app: AppHandle) ->
     .await
 }
 
-fn change_setting(app: &AppHandle, key: &str, from_tray: bool, apply: impl FnOnce() -> Result<(), M>) -> Result<(), M> {
+fn change_setting(
+    app: &AppHandle,
+    key: &str,
+    from_tray: bool,
+    apply: impl FnOnce() -> Result<(), M>,
+) -> Result<(), M> {
     let state = app.state::<Shared>();
     let _transaction = lock(&state.settings_lock);
     let result = apply();
@@ -2212,10 +2545,14 @@ const APPROVAL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\
 fn startup_registered() -> std::io::Result<bool> {
     use winreg::{enums::HKEY_CURRENT_USER, RegKey};
     let root = RegKey::predef(HKEY_CURRENT_USER);
-    let command = root.open_subkey(STARTUP_KEY).and_then(|k| k.get_value::<String,_>("Token Usage"));
+    let command = root
+        .open_subkey(STARTUP_KEY)
+        .and_then(|k| k.get_value::<String, _>("Token Usage"));
     match command {
         Ok(command) if !command.is_empty() => {
-            let approval = root.open_subkey(APPROVAL_KEY).and_then(|k| k.get_raw_value("Token Usage"));
+            let approval = root
+                .open_subkey(APPROVAL_KEY)
+                .and_then(|k| k.get_raw_value("Token Usage"));
             Ok(!approval.is_ok_and(|value| matches!(value.bytes.first(), Some(3 | 7))))
         }
         Ok(_) => Ok(false),
@@ -2232,7 +2569,10 @@ fn quoted_startup_command(exe: &std::path::Path) -> std::ffi::OsString {
 }
 
 fn migrate_startup_command() -> std::io::Result<()> {
-    use winreg::{enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE}, RegKey};
+    use winreg::{
+        enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE},
+        RegKey,
+    };
     let root = RegKey::predef(HKEY_CURRENT_USER);
     let key = match root.open_subkey_with_flags(STARTUP_KEY, KEY_READ | KEY_SET_VALUE) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -2249,24 +2589,33 @@ fn migrate_startup_command() -> std::io::Result<()> {
         value.push(" --hidden");
         value
     };
-    if previous == unquoted(&exe) || previous == unquoted(&prior_exe) || previous == quoted_startup_command(&prior_exe) {
+    if previous == unquoted(&exe)
+        || previous == unquoted(&prior_exe)
+        || previous == quoted_startup_command(&prior_exe)
+    {
         key.set_value("Token Usage", &quoted_startup_command(&exe))?;
     }
     Ok(())
 }
 
 fn write_startup_registration(enabled: bool) -> std::io::Result<()> {
-    use winreg::{enums::{HKEY_CURRENT_USER, KEY_SET_VALUE}, RegKey};
+    use winreg::{
+        enums::{HKEY_CURRENT_USER, KEY_SET_VALUE},
+        RegKey,
+    };
     let root = RegKey::predef(HKEY_CURRENT_USER);
-    let remove = |path: &str| {
-        match root.open_subkey_with_flags(path, KEY_SET_VALUE).and_then(|k| k.delete_value("Token Usage")) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        }
+    let remove = |path: &str| match root
+        .open_subkey_with_flags(path, KEY_SET_VALUE)
+        .and_then(|k| k.delete_value("Token Usage"))
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
     };
     if enabled {
         let quoted = quoted_startup_command(&std::env::current_exe()?);
-        root.create_subkey(STARTUP_KEY)?.0.set_value("Token Usage", &quoted)?;
+        root.create_subkey(STARTUP_KEY)?
+            .0
+            .set_value("Token Usage", &quoted)?;
     } else {
         remove(STARTUP_KEY)?;
     }
@@ -2277,19 +2626,37 @@ fn send_notification(app: &AppHandle, title: &str, body: &str) -> Result<(), Str
     use winreg::{enums::HKEY_CURRENT_USER, RegKey};
     let root = RegKey::predef(HKEY_CURRENT_USER);
     for (path, value) in [
-        (r"SOFTWARE\Microsoft\Windows\CurrentVersion\PushNotifications", "ToastEnabled"),
-        (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings\kr.argos.tokenusage", "Enabled"),
+        (
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\PushNotifications",
+            "ToastEnabled",
+        ),
+        (
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings\kr.argos.tokenusage",
+            "Enabled",
+        ),
     ] {
-        if root.open_subkey(path).and_then(|k| k.get_value::<u32,_>(value)).ok() == Some(0) {
+        if root
+            .open_subkey(path)
+            .and_then(|k| k.get_value::<u32, _>(value))
+            .ok()
+            == Some(0)
+        {
             return Err(T::NotificationsDisabledOs.get().into());
         }
     }
-    app.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| e.to_string())
 }
 
 fn autostart_enabled(app: &AppHandle) -> Result<bool, M> {
     let state = app.state::<Shared>();
-    state.desktop.autostart(|| startup_registered().map_err(M::read_autostart))
+    state
+        .desktop
+        .autostart(|| startup_registered().map_err(M::read_autostart))
 }
 
 fn apply_autostart(app: &AppHandle, enabled: bool) -> Result<(), M> {
@@ -2299,8 +2666,16 @@ fn apply_autostart(app: &AppHandle, enabled: bool) -> Result<(), M> {
         write_startup_registration(enabled).map_err(M::change_autostart)
     });
     let actual = autostart_enabled(app);
-    let checked = cache.after_command(actual.as_ref().ok().copied().or_else(|| result.is_ok().then_some(enabled)));
-    if let Some(MenuItemKind::Check(item)) = state.menu.get("autostart") { let _ = item.set_checked(checked); }
+    let checked = cache.after_command(
+        actual
+            .as_ref()
+            .ok()
+            .copied()
+            .or_else(|| result.is_ok().then_some(enabled)),
+    );
+    if let Some(MenuItemKind::Check(item)) = state.menu.get("autostart") {
+        let _ = item.set_checked(checked);
+    }
     result.and(actual.map(|_| ()))
 }
 
@@ -2314,15 +2689,34 @@ async fn set_autostart(enabled: bool, app: AppHandle) -> Result<Value, String> {
 }
 
 fn translate_menu(state: &App) -> tauri::Result<()> {
-    for (id, label) in [("open", T::Open), ("settings", T::SettingsMenu), ("refresh", T::Refresh), ("quit", T::Quit)] {
-        if let Some(MenuItemKind::MenuItem(item)) = state.menu.get(id) { item.set_text(label.get())?; }
+    for (id, label) in [
+        ("open", T::Open),
+        ("settings", T::SettingsMenu),
+        ("refresh", T::Refresh),
+        ("quit", T::Quit),
+    ] {
+        if let Some(MenuItemKind::MenuItem(item)) = state.menu.get(id) {
+            item.set_text(label.get())?;
+        }
     }
-    if let Some(MenuItemKind::Submenu(item)) = state.menu.get("quick-switch") { item.set_text(T::QuickSwitchMenu.get())?; }
-    if let Some(MenuItemKind::Submenu(item)) = state.menu.get("period") { item.set_text(T::RefreshInterval.get())?; }
-    if let Some(MenuItemKind::Check(item)) = state.menu.get("autostart") { item.set_text(T::Autostart.get())?; }
-    if let Some(MenuItemKind::Submenu(item)) = state.menu.get("readout-mode") { item.set_text(T::ReadoutMenu.get())?; }
-    for (mode, item) in &state.mode_items { item.set_text(mode.label().get())?; }
-    for ((_, item), (_, label)) in state.interval_items.iter().zip(INTERVALS) { item.set_text(label.get())?; }
+    if let Some(MenuItemKind::Submenu(item)) = state.menu.get("quick-switch") {
+        item.set_text(T::QuickSwitchMenu.get())?;
+    }
+    if let Some(MenuItemKind::Submenu(item)) = state.menu.get("period") {
+        item.set_text(T::RefreshInterval.get())?;
+    }
+    if let Some(MenuItemKind::Check(item)) = state.menu.get("autostart") {
+        item.set_text(T::Autostart.get())?;
+    }
+    if let Some(MenuItemKind::Submenu(item)) = state.menu.get("readout-mode") {
+        item.set_text(T::ReadoutMenu.get())?;
+    }
+    for (mode, item) in &state.mode_items {
+        item.set_text(mode.label().get())?;
+    }
+    for ((_, item), (_, label)) in state.interval_items.iter().zip(INTERVALS) {
+        item.set_text(label.get())?;
+    }
     Ok(())
 }
 
@@ -2345,7 +2739,8 @@ async fn set_language(language: String, app: AppHandle) -> Result<Value, String>
         let status = publish(&app);
         menu.map_err(|e| e.to_string())?;
         Ok(status)
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2361,7 +2756,13 @@ async fn set_notifications(enabled: bool, app: AppHandle) -> Result<Value, Strin
 async fn test_notification(app: AppHandle) -> Result<Value, String> {
     blocking(move || {
         let locale = i18n::current();
-        let result = app.state::<Shared>().desktop.notify(|| send_notification(&app, T::TestNotification.at(locale), T::TestNotificationBody.at(locale)));
+        let result = app.state::<Shared>().desktop.notify(|| {
+            send_notification(
+                &app,
+                T::TestNotification.at(locale),
+                T::TestNotificationBody.at(locale),
+            )
+        });
         *lock(&app.state::<Shared>().last_notification_error) = result.as_ref().err().map(|e| e.to_string());
         let status = publish(&app);
         result.map_err(|e| M::notification_failed(e).to_string())?;
@@ -2376,7 +2777,8 @@ async fn set_readout_mode(mode: Value, app: AppHandle) -> Result<Value, String> 
     blocking(move || {
         apply_readout_mode(&app, mode, false)?;
         Ok(publish(&app))
-    }).await
+    })
+    .await
 }
 
 fn apply_readout_mode(app: &AppHandle, mode: ReadoutMode, native_menu: bool) -> Result<(), M> {
@@ -2384,8 +2786,12 @@ fn apply_readout_mode(app: &AppHandle, mode: ReadoutMode, native_menu: bool) -> 
         let result = update_settings(app, |s| s.readout_mode = mode);
         let state = app.state::<Shared>();
         let current = lock(&state.settings).readout_mode;
-        for (choice, item) in &state.mode_items { let _ = item.set_checked(*choice == current); }
-        if result.is_ok() { taskbar::set_mode(current); }
+        for (choice, item) in &state.mode_items {
+            let _ = item.set_checked(*choice == current);
+        }
+        if result.is_ok() {
+            taskbar::set_mode(current);
+        }
         result
     })
 }
@@ -2395,12 +2801,15 @@ async fn set_reset_alerts(enabled: bool, app: AppHandle) -> Result<Value, String
     blocking(move || {
         update_settings(&app, |s| s.reset_alerts = enabled)?;
         Ok(publish(&app))
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
 async fn set_overlay_opacity(percent: u8, app: AppHandle) -> Result<Value, String> {
-    if !readout::valid_opacity(percent) { return Err(T::InvalidOpacity.get().into()); }
+    if !readout::valid_opacity(percent) {
+        return Err(T::InvalidOpacity.get().into());
+    }
     blocking(move || {
         change_setting(&app, "overlay-opacity", false, || {
             update_settings(&app, |s| s.overlay_opacity = percent)?;
@@ -2408,7 +2817,8 @@ async fn set_overlay_opacity(percent: u8, app: AppHandle) -> Result<Value, Strin
             Ok(())
         })?;
         Ok(publish(&app))
-    }).await
+    })
+    .await
 }
 
 fn reset_overlay(app: &AppHandle, native_menu: bool) -> Result<(), M> {
@@ -2424,7 +2834,8 @@ async fn reset_overlay_position(app: AppHandle) -> Result<Value, String> {
     blocking(move || {
         reset_overlay(&app, false)?;
         Ok(publish(&app))
-    }).await
+    })
+    .await
 }
 
 fn clamp_aspect_max_height(max_height: f64, scale: f64, fit: Option<u32>) -> Option<u32> {
@@ -2519,21 +2930,63 @@ fn build_menu(app: &AppHandle, settings: &Settings, desktop: &DesktopEffects) ->
     let reload = MenuItem::with_id(app, "refresh", T::Refresh.get(), true, None::<&str>)?;
     let items: IntervalItems = INTERVALS
         .iter()
-        .map(|(secs, label)| CheckMenuItem::with_id(app, format!("interval-{secs}"), label.get(), true, *secs == settings.interval_secs, None::<&str>).map(|i| (*secs, i)))
+        .map(|(secs, label)| {
+            CheckMenuItem::with_id(
+                app,
+                format!("interval-{secs}"),
+                label.get(),
+                true,
+                *secs == settings.interval_secs,
+                None::<&str>,
+            )
+            .map(|i| (*secs, i))
+        })
         .collect::<tauri::Result<_>>()?;
     let refs: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = items.iter().map(|(_, i)| i as _).collect();
     let period = Submenu::with_id_and_items(app, "period", T::RefreshInterval.get(), true, &refs)?;
-    let modes = ReadoutMode::ALL.into_iter().map(|mode| {
-        CheckMenuItem::with_id(app, mode.menu_id(), mode.label().get(), true, mode == settings.readout_mode, None::<&str>).map(|item| (mode, item))
-    }).collect::<tauri::Result<Vec<_>>>()?;
+    let modes = ReadoutMode::ALL
+        .into_iter()
+        .map(|mode| {
+            CheckMenuItem::with_id(
+                app,
+                mode.menu_id(),
+                mode.label().get(),
+                true,
+                mode == settings.readout_mode,
+                None::<&str>,
+            )
+            .map(|item| (mode, item))
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
     let refs: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = modes.iter().map(|(_, item)| item as _).collect();
     let readout = Submenu::with_id_and_items(app, "readout-mode", T::ReadoutMenu.get(), true, &refs)?;
-    let enabled = desktop.autostart(|| startup_registered().map_err(M::read_autostart)).unwrap_or(false);
-    let autostart = CheckMenuItem::with_id(app, "autostart", T::Autostart.get(), true, enabled, None::<&str>)?;
+    let enabled = desktop
+        .autostart(|| startup_registered().map_err(M::read_autostart))
+        .unwrap_or(false);
+    let autostart =
+        CheckMenuItem::with_id(app, "autostart", T::Autostart.get(), true, enabled, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", T::Quit.get(), true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &reload, &preferences, &quick, &readout, &period, &autostart, &separator, &quit])?;
-    Ok(TrayMenu { menu, intervals: items, modes, autostart: enabled })
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open,
+            &reload,
+            &preferences,
+            &quick,
+            &readout,
+            &period,
+            &autostart,
+            &separator,
+            &quit,
+        ],
+    )?;
+    Ok(TrayMenu {
+        menu,
+        intervals: items,
+        modes,
+        autostart: enabled,
+    })
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -2550,58 +3003,89 @@ struct QuickAccount {
 fn sync_quick_menu(app: &AppHandle, state: &App, providers: &[Value]) -> tauri::Result<()> {
     let mut choices = Vec::new();
     for p in providers {
-        let Some(provider) = p["provider"].as_str().and_then(Provider::parse) else { continue };
-        let Some(accounts) = p["accounts"].as_array().filter(|a| a.len() >= 2) else { continue };
+        let Some(provider) = p["provider"].as_str().and_then(Provider::parse) else {
+            continue;
+        };
+        let Some(accounts) = p["accounts"].as_array().filter(|a| a.len() >= 2) else {
+            continue;
+        };
         for account in accounts {
-            let Some(id) = account["id"].as_str() else { continue };
-            let name = ["alias", "email", "maskedId"].iter().find_map(|k| account[*k].as_str()).unwrap_or("…");
+            let Some(id) = account["id"].as_str() else {
+                continue;
+            };
+            let name = ["alias", "email", "maskedId"]
+                .iter()
+                .find_map(|k| account[*k].as_str())
+                .unwrap_or("…");
             choices.push(QuickAccount {
                 action: format!("quick-switch:{}:{id}", provider.id()),
                 label: format!("{} · {}", provider.label(), name.replace('&', "&&")),
-                provider, id: id.into(),
+                provider,
+                id: id.into(),
                 home: p["commandSource"]["home"].as_str().map(str::to_owned),
                 current: p["commandSource"]["activeAccountId"].as_str().map(str::to_owned),
-                enabled: p["accountActions"]["switch"] == true && p["recoveryPending"] != true
-                    && account["current"] != true && account["storageState"] == "ok",
+                enabled: p["accountActions"]["switch"] == true
+                    && p["recoveryPending"] != true
+                    && account["current"] != true
+                    && account["storageState"] == "ok",
             });
         }
     }
     let mut cache = lock(&state.quick_accounts);
-    if *cache == choices { return Ok(()); }
-    let Some(MenuItemKind::Submenu(menu)) = state.menu.get("quick-switch") else { return Ok(()) };
-    for _ in menu.items()? { menu.remove_at(0)?; }
+    if *cache == choices {
+        return Ok(());
+    }
+    let Some(MenuItemKind::Submenu(menu)) = state.menu.get("quick-switch") else {
+        return Ok(());
+    };
+    for _ in menu.items()? {
+        menu.remove_at(0)?;
+    }
     for row in &choices {
-        menu.append(&MenuItem::with_id(app, &row.action, &row.label, row.enabled, None::<&str>)?)?;
+        menu.append(&MenuItem::with_id(
+            app,
+            &row.action,
+            &row.label,
+            row.enabled,
+            None::<&str>,
+        )?)?;
     }
     menu.set_enabled(!choices.is_empty())?;
     *cache = choices;
     Ok(())
 }
 
-fn native_refresh(app: &AppHandle, cause: Refresh) {
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let Some(_operation) = LOCAL_WORK.enter() else { return };
-        refresh_all(&app, cause);
-    });
-}
-
 fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "open" => show(app),
         "settings" => flyout::show_at(app, flyout::Anchor::Tray, true),
-        "reset-position" => { let _ = reset_overlay(app, true); publish(app); }
+        "reset-position" => {
+            // A publication may be waiting for the menu thread to update an item.
+            // Never acquire its locks while handling a click on that same thread.
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let Some(_operation) = LOCAL_WORK.enter() else {
+                    return;
+                };
+                let _ = reset_overlay(&app, true);
+                publish(&app);
+            });
+        }
         "refresh" => native_refresh(app, Refresh::Requested(true)),
         "autostart" => {
             let app = app.clone();
             // Off the menu thread: publishing may wait for the backend.
             std::thread::spawn(move || {
-                let Some(_operation) = LOCAL_WORK.enter() else { return };
+                let Some(_operation) = LOCAL_WORK.enter() else {
+                    return;
+                };
                 let _ = change_setting(&app, "autostart", true, || {
                     let enabled = autostart_enabled(&app).inspect_err(|_| {
                         let state = app.state::<Shared>();
                         let cache = lock(&state.known_autostart);
-                        if let Some(MenuItemKind::Check(item)) = state.menu.get("autostart") { let _ = item.set_checked(cache.value); }
+                        if let Some(MenuItemKind::Check(item)) = state.menu.get("autostart") {
+                            let _ = item.set_checked(cache.value);
+                        }
                     })?;
                     apply_autostart(&app, !enabled)
                 });
@@ -2612,10 +3096,18 @@ fn on_menu(app: &AppHandle, id: &str) {
             let app = app.clone();
             let action = action.to_owned();
             tauri::async_runtime::spawn(async move {
-                let choice = lock(&app.state::<Shared>().quick_accounts).iter().find(|c| c.enabled && c.action == action).cloned();
+                let choice = lock(&app.state::<Shared>().quick_accounts)
+                    .iter()
+                    .find(|c| c.enabled && c.action == action)
+                    .cloned();
                 if let Some(row) = choice {
-                    let expected = accounts::ExpectedLogin { home: row.home, active_account_id: row.current };
-                    if let Err(e) = switch_account(row.provider.id().into(), row.id, expected, app.clone()).await {
+                    let expected = accounts::ExpectedLogin {
+                        home: row.home,
+                        active_account_id: row.current,
+                    };
+                    if let Err(e) =
+                        switch_account(row.provider.id().into(), row.id, expected, app.clone()).await
+                    {
                         lock(&app.state::<Shared>().backend).notice(e.into());
                         publish(&app);
                     }
@@ -2627,7 +3119,9 @@ fn on_menu(app: &AppHandle, id: &str) {
             if let Some(mode) = ReadoutMode::ALL.into_iter().find(|m| m.menu_id() == other) {
                 let app = app.clone();
                 std::thread::spawn(move || {
-                    let Some(_operation) = LOCAL_WORK.enter() else { return };
+                    let Some(_operation) = LOCAL_WORK.enter() else {
+                        return;
+                    };
                     let _ = apply_readout_mode(&app, mode, true);
                     publish(&app);
                 });
@@ -2635,7 +3129,9 @@ fn on_menu(app: &AppHandle, id: &str) {
                 let app = app.clone();
                 // Off the menu thread: settings I/O and publishing may take a moment.
                 std::thread::spawn(move || {
-                    let Some(_operation) = LOCAL_WORK.enter() else { return };
+                    let Some(_operation) = LOCAL_WORK.enter() else {
+                        return;
+                    };
                     let _ = change_setting(&app, "interval", true, || apply_interval(&app, secs));
                     publish(&app);
                 });
@@ -2645,7 +3141,9 @@ fn on_menu(app: &AppHandle, id: &str) {
 }
 
 fn quit(app: &AppHandle) {
-    if !LOCAL_WORK.close() { return; }
+    if !LOCAL_WORK.close() {
+        return;
+    }
     let _ = app.state::<Shared>().wake.send(PollWake::Quit);
     let app = app.clone();
     std::thread::spawn(move || {
@@ -2659,7 +3157,7 @@ fn quit(app: &AppHandle) {
 #[cfg(debug_assertions)]
 #[tauri::command]
 async fn smoke_tray_quit(app: AppHandle) -> Result<(), String> {
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
     if !app.state::<Shared>().fixture || app.config().identifier != "kr.argos.tokenusage.smoketest" {
         return Err(T::SmokeOnly.get().into());
     }
@@ -2670,63 +3168,14 @@ async fn smoke_tray_quit(app: AppHandle) -> Result<(), String> {
         std::fs::write(dir.join("quit-started"), b"").map_err(|e| e.to_string())?;
         let deadline = Instant::now() + Duration::from_secs(15);
         while !dir.join("finish-work").exists() {
-            if Instant::now() >= deadline { return Err(T::SmokeQuitTimeout.get().into()); }
+            if Instant::now() >= deadline {
+                return Err(T::SmokeQuitTimeout.get().into());
+            }
             std::thread::sleep(Duration::from_millis(25));
         }
         accounts::write_atomic(&dir.join("work-finished"), b"done").map_err(|e| e.to_string())
-    }).await
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum PollWake { Replan, Widget, Resume, Quit }
-
-fn poll(app: AppHandle, wake: mpsc::Receiver<PollWake>) {
-    std::thread::spawn(move || {
-        let mut event = None;
-        let mut stale_at = None;
-        loop {
-            let Some(operation) = LOCAL_WORK.enter() else { return };
-            let state = app.state::<Shared>();
-            let now = lock(&state.backend).config.clock.now_ms();
-            let reset = *lock(&state.next_reset);
-            if event != Some(PollWake::Replan) || reset.is_some_and(|t| t <= now) || stale_at.is_some_and(|t| t <= now) { publish(&app); }
-            // Check local CLI account changes at least once a minute, even with no logins.
-            let mut wait_ms = 60_000;
-            let schedule = {
-                let backend = lock(&state.backend);
-                stale_at = backend.next_stale_at();
-                if let Some(deadline) = stale_at { wait_ms = wait_ms.min(deadline.saturating_sub(now).max(1)); }
-                Provider::ALL.map(|provider| (provider, backend.schedule(provider), backend.auto_poll_enabled(provider)))
-            };
-            for (provider, (due, expiry), resume_enabled) in schedule {
-                if event == Some(PollWake::Resume) && resume_enabled {
-                    trigger(&app, provider, Refresh::Requested(true));
-                } else if due == Some(0) {
-                    trigger(&app, provider, Refresh::Scheduled);
-                }
-                for delay in [due, expiry].into_iter().flatten().filter(|ms| *ms > 0) {
-                    wait_ms = wait_ms.min(delay);
-                }
-            }
-            let reset = *lock(&state.next_reset);
-            if let Some(reset) = reset {
-                let now = lock(&state.backend).config.clock.now_ms();
-                wait_ms = wait_ms.min(reset.saturating_sub(now).max(0));
-            }
-            drop(operation);
-            event = match wake.recv_timeout(Duration::from_millis(wait_ms as u64)) {
-                Ok(mut reason) => {
-                    for queued in wake.try_iter() {
-                        reason = reason.max(queued);
-                    }
-                    if reason == PollWake::Quit { return; }
-                    Some(reason)
-                }
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return,
-            };
-        }
-    });
+    })
+    .await
 }
 
 fn visible_launch(args: impl IntoIterator<Item = String>) -> bool {
@@ -2756,7 +3205,11 @@ pub fn run() {
     let context = tauri::generate_context!();
     let fixture = paths::dev_env("TOKEN_USAGE_FIXTURE").as_deref() == Some("1");
     let expected = paths::dev_env("TOKEN_USAGE_EXPECTED_IDENTIFIER");
-    assert!(smoke_launch_matches(expected.as_deref(), &context.config().identifier, fixture), "{}", T::SmokeMismatch.get());
+    assert!(
+        smoke_launch_matches(expected.as_deref(), &context.config().identifier, fixture),
+        "{}",
+        T::SmokeMismatch.get()
+    );
     if !fixture {
         let default_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -2766,7 +3219,11 @@ pub fn run() {
     }
     tauri::Builder::default()
         // Must be first: a second launch focuses the running instance instead.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _| { if visible_launch(args) { show(app); } }))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if visible_launch(args) {
+                show(app);
+            }
+        }))
         .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
             // The test override must cover settings and the legacy-migration source too,
@@ -2782,24 +3239,29 @@ pub fn run() {
             i18n::activate(settings.language.resolve());
             let mut backend = backend::Backend::new(config, Arc::new(http::Reqwest::new()));
             let monitor_path = backend.config.data.join("monitor-state.json");
-            let existing = settings_path.is_file() || backend.saved_count().unwrap_or(0) > 0
+            let existing = settings_path.is_file()
+                || backend.saved_count().unwrap_or(0) > 0
                 || accounts::Store::new(&roaming).count().unwrap_or(0) > 0;
             let consent = fixture || settings.onboarding_completed.unwrap_or(existing);
             settings.onboarding_completed = Some(consent);
             backend.remote_enabled = consent;
             configure_homes(&mut backend, &settings);
-            backend.config.allow_agy_cli = settings.allow_agy_cli;
-            backend.polling_disabled = settings.polling_disabled.iter().filter_map(|p| Provider::parse(p)).collect();
-            if consent { backend.recover_interrupted(); }
-            if consent { backend.initialize_saving(&roaming, settings.save_accounts, load_error.as_ref()); }
-            backend.interval_secs = settings.interval_secs;
+            settings.apply_refresh_preferences(&mut backend);
+            if consent {
+                backend.recover_interrupted();
+            }
+            if consent {
+                backend.initialize_saving(&roaming, settings.save_accounts, load_error.as_ref());
+            }
             for (p, h) in &settings.home_pins {
                 if let Some(p) = Provider::parse(p) {
                     backend.pins.insert(p, PathBuf::from(h));
                 }
             }
             if !fixture {
-                if let Err(e) = migrate_startup_command() { backend.notice(M::change_autostart(e)); }
+                if let Err(e) = migrate_startup_command() {
+                    backend.notice(M::change_autostart(e));
+                }
             }
             let desktop = DesktopEffects::new(fixture);
             let tray_menu = build_menu(app.handle(), &settings, &desktop)?;
@@ -2810,7 +3272,12 @@ pub fn run() {
             app.manage::<Shared>(Arc::new(App {
                 backend: Mutex::new(backend),
                 monitor: Mutex::new(monitor::Monitor::load(&monitor_path)),
-                monitor_path, monitor_dirty: Default::default(), shortcut: Default::default(), update_info: Default::default(), last_refresh: Default::default(), backup_notice: Default::default(),
+                monitor_path,
+                monitor_dirty: Default::default(),
+                shortcut: Default::default(),
+                update_info: Default::default(),
+                last_refresh: Default::default(),
+                backup_notice: Default::default(),
                 published_revision: Mutex::new(0),
                 settings: Mutex::new(settings),
                 settings_path,
@@ -2821,7 +3288,10 @@ pub fn run() {
                 next_reset: Mutex::new(None),
                 language_lock: Default::default(),
                 last_notification_error: Mutex::new(None),
-                known_autostart: Mutex::new(AutostartCache { value: tray_menu.autostart, ..Default::default() }),
+                known_autostart: Mutex::new(AutostartCache {
+                    value: tray_menu.autostart,
+                    ..Default::default()
+                }),
                 fixture,
                 desktop,
                 menu: tray_menu.menu,
@@ -2831,15 +3301,24 @@ pub fn run() {
             }));
             if let Some(binding) = self::settings(app.handle()).global_shortcut {
                 let state = app.state::<Shared>();
-                match Shortcut::parse(&binding).and_then(|keys| RegisteredShortcut::start(app.handle(), keys)) {
+                match Shortcut::parse(&binding).and_then(|keys| RegisteredShortcut::start(app.handle(), keys))
+                {
                     Ok(binding) => *lock(&state.shortcut) = Some(binding),
                     Err(_) => lock(&state.backend).notice(T::InvalidShortcut.into()),
                 }
             }
             app.on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
-            let mut tray =
-                TrayIconBuilder::with_id(TRAY_ID).tooltip("Token Usage").menu(&app.state::<Shared>().menu).show_menu_on_left_click(false).on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+            let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+                .tooltip("Token Usage")
+                .menu(&app.state::<Shared>().menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
                         toggle(tray.app_handle(), flyout::Anchor::Tray);
                     }
                 });
@@ -2848,7 +3327,8 @@ pub fn run() {
             }
             tray.build(app)?;
             // Opt-in visual QA for the separately identified debug app. Normal smoke has no native readout.
-            let visual_fixture = fixture && app.config().identifier == "kr.argos.tokenusage.readouttest"
+            let visual_fixture = fixture
+                && app.config().identifier == "kr.argos.tokenusage.readouttest"
                 && paths::dev_env("TOKEN_USAGE_VISUAL_READOUT").as_deref() == Some("1");
             if !fixture || visual_fixture {
                 let prefs = self::settings(app.handle());
@@ -2861,30 +3341,51 @@ pub fn run() {
                 let widget_events = tx.clone();
                 let menu_handle = handle.clone();
                 taskbar::on_context_action(move |id, anchor| {
-                    let Some(_operation) = LOCAL_WORK.enter() else { return };
+                    let Some(_operation) = LOCAL_WORK.enter() else {
+                        return;
+                    };
                     match id {
                         "open" | "settings" => {
                             flyout::show_at(&menu_handle, anchor, id == "settings");
                             native_refresh(&menu_handle, Refresh::Open);
                         }
-                        "reset-position" => { let _ = reset_overlay(&menu_handle, true); publish(&menu_handle); }
                         other => on_menu(&menu_handle, other),
                     }
                 });
-                taskbar::start(position,
-                    move |bounds| toggle(&handle, bounds.map_or(flyout::Anchor::Tray, flyout::Anchor::Widget)),
-                    move || toggle(&overlay, taskbar::overlay_bounds().map_or(flyout::Anchor::Tray, flyout::Anchor::Overlay)),
+                taskbar::start(
+                    position,
+                    move |bounds| {
+                        toggle(
+                            &handle,
+                            bounds.map_or(flyout::Anchor::Tray, flyout::Anchor::Widget),
+                        )
+                    },
+                    move || {
+                        toggle(
+                            &overlay,
+                            taskbar::overlay_bounds().map_or(flyout::Anchor::Tray, flyout::Anchor::Overlay),
+                        )
+                    },
                     move |p| {
-                        let Some(_operation) = LOCAL_WORK.enter() else { return };
+                        let Some(_operation) = LOCAL_WORK.enter() else {
+                            return;
+                        };
                         let state = save.state::<Shared>();
                         let _transaction = lock(&state.settings_lock);
-                        if taskbar::position_reset_pending() { return; }
+                        if taskbar::position_reset_pending() {
+                            return;
+                        }
                         let result = update_settings(&save, |s| s.overlay_position = Some(p));
                         lock(&state.backend).set_setting_error("overlay-position", result.err());
                         let _ = state.wake.send(PollWake::Widget);
                     },
-                    move || { let _ = widget_events.send(PollWake::Widget); });
-                if !fixture && taskbar::uses_narrow_mode() { taskbar::spawn_watchdog(); }
+                    move || {
+                        let _ = widget_events.send(PollWake::Widget);
+                    },
+                );
+                if !fixture && taskbar::uses_narrow_mode() {
+                    taskbar::spawn_watchdog();
+                }
             }
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(windows)]
@@ -2892,8 +3393,12 @@ pub fn run() {
                     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
                     use windows_core::Interface;
                     // Let the app handle F5 and Ctrl+R while preserving text editing shortcuts.
-                    if let Ok(settings) = webview.controller().CoreWebView2().and_then(|w| w.Settings())
-                        .and_then(|s| s.cast::<ICoreWebView2Settings3>()) {
+                    if let Ok(settings) = webview
+                        .controller()
+                        .CoreWebView2()
+                        .and_then(|w| w.Settings())
+                        .and_then(|s| s.cast::<ICoreWebView2Settings3>())
+                    {
                         let _ = settings.SetAreBrowserAcceleratorKeysEnabled(false);
                     }
                 })?;
@@ -2931,9 +3436,26 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            get_status, check_saved_accounts, complete_onboarding, set_display_metric, set_theme, set_alert_thresholds, set_allow_agy_cli,
-            set_provider_options, set_account_alias, set_global_shortcut, add_custom_home, remove_custom_home, set_overlay_monitor, set_window_pinned, set_dialog_open,
-            discard_recovery, open_login_terminal, check_for_updates, clear_leftover_accounts, quit_app,
+            get_status,
+            check_saved_accounts,
+            complete_onboarding,
+            set_display_metric,
+            set_theme,
+            set_alert_thresholds,
+            set_allow_agy_cli,
+            set_provider_options,
+            set_account_alias,
+            set_global_shortcut,
+            add_custom_home,
+            remove_custom_home,
+            set_overlay_monitor,
+            set_window_pinned,
+            set_dialog_open,
+            discard_recovery,
+            open_login_terminal,
+            check_for_updates,
+            clear_leftover_accounts,
+            quit_app,
             switch_account,
             recover_switch,
             remove_account,
@@ -2960,7 +3482,10 @@ pub fn run() {
         .build(context)
         .unwrap_or_else(|error| panic!("{}: {error}", T::StartupFailed.get()))
         .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { code: None, ref api, .. } = event {
+            if let tauri::RunEvent::ExitRequested {
+                code: None, ref api, ..
+            } = event
+            {
                 api.prevent_exit();
                 quit(app);
             }

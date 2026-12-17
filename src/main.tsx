@@ -22,14 +22,19 @@ function App() {
     const subscription = listen<unknown>("navigate", ({ payload }) => {
       if (active && isRoute(payload)) setRequestedRoute({ ...payload });
     });
-    void subscription.catch(e => { if (active) setError(captureError(e)); });
-    return () => { active = false; void subscription.then(off => off()).catch(() => {}); };
+    void subscription.catch((e) => {
+      if (active) setError(captureError(e));
+    });
+    return () => {
+      active = false;
+      void subscription.then((off) => off()).catch(() => {});
+    };
   }, []);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     return watchStatus(
       (next) => {
-        setData((prev) => !prev || next.revision >= prev.revision ? next : prev);
+        setData((prev) => (!prev || next.revision >= prev.revision ? next : prev));
         setError(null);
       },
       (reason) => setError(captureError(reason)),
@@ -49,29 +54,61 @@ function App() {
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [data]);
-  if (data) return <Dashboard requestedRoute={requestedRoute} initial={data} connectionError={error} reconnect={() => { setError(null); setAttempt((n) => n + 1); }} />;
+  if (data)
+    return (
+      <Dashboard
+        requestedRoute={requestedRoute}
+        initial={data}
+        connectionError={error}
+        reconnect={() => {
+          setError(null);
+          setAttempt((n) => n + 1);
+        }}
+      />
+    );
   return (
     <main className="flex h-dvh overflow-y-auto flex-col items-center justify-center gap-3 bg-bg p-6 text-center text-ink">
-      <DesktopInput refresh={() => setAttempt(n => n + 1)} />
-      <h1 className="text-[14px] font-semibold">Token Usage</h1>
-      <p role={error ? "alert" : "status"} className={`flex w-full max-w-[320px] items-center justify-center gap-2 text-[12px] ${error ? "text-critical" : "text-ink-2"}`}>
+      <DesktopInput refresh={() => setAttempt((n) => n + 1)} />
+      <h1 className="text-base font-semibold">Token Usage</h1>
+      <p
+        role={error ? "alert" : "status"}
+        className={`flex w-full max-w-[320px] items-center justify-center gap-2 text-xs ${error ? "text-critical" : "text-ink-2"}`}
+      >
         {error ? null : <Spinner label={tr("checking")} />}
         <span className="min-w-0 break-words">{error ? tr("startupFailure") : tr("checkingCli")}</span>
       </p>
-      {error && <details className="w-full max-w-80 text-left text-xs"><summary className="min-h-8 cursor-pointer">{tr("technicalDetails")}</summary>
-        <p className="copyable wrap-anywhere">{errorText(error)}</p></details>}
+      {error && (
+        <details className="w-full max-w-80 text-left text-xs">
+          <summary className="min-h-8 cursor-pointer">{tr("technicalDetails")}</summary>
+          <p className="copyable wrap-anywhere">{errorText(error)}</p>
+        </details>
+      )}
       <div className="flex flex-wrap justify-center gap-2">
-      {error && <Button onClick={async () => setCopyFeedback({ ok: await copyTextWithFallback(errorText(error)) })}>
-        {tr(copyFeedback ? (copyFeedback.ok ? "copiedBrief" : "copyUnavailable") : "copyError")}</Button>}
-      {error ? (
-        <Button variant="accent" onClick={() => { setError(null); setAttempt((n) => n + 1); }}>
-          {tr("retry")}
-        </Button>
-      ) : null}
-      <Button onClick={() => void hideWindow().catch(() => {})}>{tr("closeWindow")}</Button></div>
+        {error && (
+          <Button onClick={async () => setCopyFeedback({ ok: await copyTextWithFallback(errorText(error)) })}>
+            {tr(copyFeedback ? (copyFeedback.ok ? "copiedBrief" : "copyUnavailable") : "copyError")}
+          </Button>
+        )}
+        {error ? (
+          <Button
+            variant="accent"
+            onClick={() => {
+              setError(null);
+              setAttempt((n) => n + 1);
+            }}
+          >
+            {tr("retry")}
+          </Button>
+        ) : null}
+        <Button onClick={() => void hideWindow().catch(() => {})}>{tr("closeWindow")}</Button>
+      </div>
     </main>
   );
 }
 
 applyLocale(resolveLocale());
-createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);

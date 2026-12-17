@@ -1,4 +1,8 @@
-use crate::i18n::{self, window::{self, Part}, Message as M, Text as T};
+use crate::i18n::{
+    self,
+    window::{self, Part},
+    Message as M, Text as T,
+};
 // Limit lookups for each service: request building, response parsing into windows with
 // stable ids, and error classification. Network goes through `http::Http`.
 use crate::{
@@ -38,27 +42,49 @@ pub fn dedupe_ids(windows: &mut Vec<Value>) {
     let mut ambiguous = HashSet::new();
     let mut alias_owner = HashMap::new();
     for mut window in windows.drain(..) {
-        let allow_base = window.as_object_mut().and_then(|w| w.remove("_legacyBase")).and_then(|v| v.as_bool()).unwrap_or(true);
+        let allow_base = window
+            .as_object_mut()
+            .and_then(|w| w.remove("_legacyBase"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         let scope = window.as_object_mut().and_then(|w| w.remove("_scope"));
         let base = window["id"].as_str().unwrap_or_default().to_owned();
         // Old aliases used the duration that the older collector could resolve.
         let legacy_minutes = window.as_object_mut().and_then(|w| w.remove("_legacyMinutes"));
-        let previous = json!([base, scope, window["label"], legacy_minutes.as_ref().unwrap_or(&window["windowMinutes"])]);
+        let previous = json!([
+            base,
+            scope,
+            window["label"],
+            legacy_minutes.as_ref().unwrap_or(&window["windowMinutes"])
+        ]);
         let hashed = format!("{base}~{}", &crate::accounts::sha(&previous.to_string())[..16]);
-        let canonical = window.as_object_mut().and_then(|obj| obj.remove("_stableId"))
-            .and_then(|id| id.as_str().map(str::to_owned)).unwrap_or_else(|| base.clone());
+        let canonical = window
+            .as_object_mut()
+            .and_then(|obj| obj.remove("_stableId"))
+            .and_then(|id| id.as_str().map(str::to_owned))
+            .unwrap_or_else(|| base.clone());
         let index = *positions.entry(canonical.clone()).or_insert_with(|| {
             groups.push((Value::Null, BTreeSet::new()));
             groups.len() - 1
         });
         let (current, aliases) = &mut groups[index];
         for (alias, eligible) in [(base, allow_base), (hashed, true)] {
-            if alias_owner.insert(alias.clone(), index).is_some_and(|old| old != index) {
+            if alias_owner
+                .insert(alias.clone(), index)
+                .is_some_and(|old| old != index)
+            {
                 ambiguous.insert(alias.clone());
             }
-            if eligible && alias != canonical { aliases.insert(alias); }
+            if eligible && alias != canonical {
+                aliases.insert(alias);
+            }
         }
-        let rank = |w: &Value| (w["utilization"].as_f64().unwrap_or(-1.0), w["resetsAt"].as_str().map(str::to_owned));
+        let rank = |w: &Value| {
+            (
+                w["utilization"].as_f64().unwrap_or(-1.0),
+                w["resetsAt"].as_str().map(str::to_owned),
+            )
+        };
         if rank(&window) > rank(current) {
             window["id"] = json!(canonical);
             *current = window;
@@ -66,15 +92,23 @@ pub fn dedupe_ids(windows: &mut Vec<Value>) {
     }
     for (mut window, mut aliases) in groups {
         aliases.retain(|id| !ambiguous.contains(id) && !positions.contains_key(id));
-        if !aliases.is_empty() { window["legacyIds"] = json!(aliases); }
+        if !aliases.is_empty() {
+            window["legacyIds"] = json!(aliases);
+        }
         windows.push(window);
     }
 }
 
 /// Only a single explicitly advertised legacy match may stand in for a saved ID.
 pub fn window_for_id<'a>(windows: &'a [Value], id: &str) -> Option<&'a Value> {
-    if let Some(exact) = windows.iter().find(|w| w["id"] == id) { return Some(exact); }
-    let mut matches = windows.iter().filter(|w| w["legacyIds"].as_array().is_some_and(|ids| ids.iter().any(|v| v == id)));
+    if let Some(exact) = windows.iter().find(|w| w["id"] == id) {
+        return Some(exact);
+    }
+    let mut matches = windows.iter().filter(|w| {
+        w["legacyIds"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|v| v == id))
+    });
     let candidate = matches.next()?;
     matches.next().is_none().then_some(candidate)
 }
@@ -82,26 +116,37 @@ pub fn window_for_id<'a>(windows: &'a [Value], id: &str) -> Option<&'a Value> {
 const MAX_WINDOW_MINUTES: i64 = 525_600; // 1 year
 
 fn positive_i64(v: &Value) -> Option<i64> {
-    v.as_i64()
-        .filter(|n| *n > 0)
-        .or_else(|| {
-            v.as_f64()
-                .filter(|f| f.is_finite() && *f > 0.0 && *f <= i64::MAX as f64)
-                .map(|f| f.round() as i64)
-                .filter(|n| *n > 0)
-        })
+    v.as_i64().filter(|n| *n > 0).or_else(|| {
+        v.as_f64()
+            .filter(|f| f.is_finite() && *f > 0.0 && *f <= i64::MAX as f64)
+            .map(|f| f.round() as i64)
+            .filter(|n| *n > 0)
+    })
 }
 
 pub fn codex_window(v: &Value, id: &str, prefix: Option<&str>, now: i64) -> Option<Value> {
     let used = v["used_percent"].as_f64().filter(|u| u.is_finite())?;
-    let minutes = positive_i64(&v["window_minutes"]).or_else(|| {
-        ["limit_window_seconds", "window_seconds"].iter().filter_map(|key| positive_i64(&v[*key]))
-            .next().map(|n| (n / 60 + i64::from(n % 60 >= 30)).max(1))
-    }).filter(|m| *m <= MAX_WINDOW_MINUTES);
+    let minutes = positive_i64(&v["window_minutes"])
+        .or_else(|| {
+            ["limit_window_seconds", "window_seconds"]
+                .iter()
+                .filter_map(|key| positive_i64(&v[*key]))
+                .next()
+                .map(|n| (n / 60 + i64::from(n % 60 >= 30)).max(1))
+        })
+        .filter(|m| *m <= MAX_WINDOW_MINUTES);
     let valid_time = |ts: &i64| chrono::DateTime::from_timestamp_millis(*ts).is_some();
-    let absolute = ["resets_at", "reset_at"].iter().filter_map(|key| timestamp(&v[*key])).find(valid_time);
-    let reset = absolute.or_else(|| ["resets_in_seconds", "reset_after_seconds"].iter().filter_map(|key| positive_i64(&v[*key]))
-            .filter_map(|n| n.checked_mul(1000).and_then(|delta| now.checked_add(delta))).find(valid_time));
+    let absolute = ["resets_at", "reset_at"]
+        .iter()
+        .filter_map(|key| timestamp(&v[*key]))
+        .find(valid_time);
+    let reset = absolute.or_else(|| {
+        ["resets_in_seconds", "reset_after_seconds"]
+            .iter()
+            .filter_map(|key| positive_i64(&v[*key]))
+            .filter_map(|n| n.checked_mul(1000).and_then(|delta| now.checked_add(delta)))
+            .find(valid_time)
+    });
     let mut window = json!({
         "id": id,
         "utilization": used.clamp(0.0, 100.0),
@@ -109,7 +154,11 @@ pub fn codex_window(v: &Value, id: &str, prefix: Option<&str>, now: i64) -> Opti
         "windowMinutes": minutes,
         "source": "live",
     });
-    let parts = prefix.map(|p| Part::Name(p.into())).into_iter().chain([Part::Period(minutes)]).collect();
+    let parts = prefix
+        .map(|p| Part::Name(p.into()))
+        .into_iter()
+        .chain([Part::Period(minutes)])
+        .collect();
     window::annotate(&mut window, parts);
     Some(window)
 }
@@ -122,30 +171,57 @@ pub fn codex_windows(body: &Value, now: i64) -> Vec<Value> {
         }
     }
     for extra in body["additional_rate_limits"].as_array().into_iter().flatten() {
-        let name =
-            text(&extra["limit_name"]).or_else(|| text(&extra["normal_model_slug"])).or_else(|| text(&extra["metered_feature"]).map(|s| s.trim_start_matches("codex_").into()));
+        let name = text(&extra["limit_name"])
+            .or_else(|| text(&extra["normal_model_slug"]))
+            .or_else(|| text(&extra["metered_feature"]).map(|s| s.trim_start_matches("codex_").into()));
         // Identify extras by what they are, not where they sit in the array.
         let key = text(&extra["metered_feature"])
             .or_else(|| text(&extra["normal_model_slug"]))
             .or_else(|| name.clone())
-            .map(|s| { let key = slug(&s); if key.is_empty() { format!("extra-{}", &crate::accounts::sha(&s)[..16]) } else { key } })
+            .map(|s| {
+                let key = slug(&s);
+                if key.is_empty() {
+                    format!("extra-{}", &crate::accounts::sha(&s)[..16])
+                } else {
+                    key
+                }
+            })
             .unwrap_or_else(|| {
-                let periods: Vec<_> = ["primary_window", "secondary_window"].iter().map(|id| {
-                    let w = &extra["rate_limit"][*id];
-                    json!([w["window_minutes"], w["window_seconds"], w["limit_window_seconds"]])
-                }).collect();
-                format!("extra-{}", &crate::accounts::sha(&json!(periods).to_string())[..16])
+                let periods: Vec<_> = ["primary_window", "secondary_window"]
+                    .iter()
+                    .map(|id| {
+                        let w = &extra["rate_limit"][*id];
+                        json!([
+                            w["window_minutes"],
+                            w["window_seconds"],
+                            w["limit_window_seconds"]
+                        ])
+                    })
+                    .collect();
+                format!(
+                    "extra-{}",
+                    &crate::accounts::sha(&json!(periods).to_string())[..16]
+                )
             });
         for id in ["primary", "secondary"] {
-            if let Some(mut w) = codex_window(&extra["rate_limit"][format!("{id}_window")], &format!("{key}.{id}"), name.as_deref(), now) {
+            if let Some(mut w) = codex_window(
+                &extra["rate_limit"][format!("{id}_window")],
+                &format!("{key}.{id}"),
+                name.as_deref(),
+                now,
+            ) {
                 if name.is_none() {
                     let minutes = w["windowMinutes"].as_i64();
-                    window::annotate(&mut w, vec![Part::Term(T::AdditionalLimit), Part::Period(minutes)]);
+                    window::annotate(
+                        &mut w,
+                        vec![Part::Term(T::AdditionalLimit), Part::Period(minutes)],
+                    );
                 }
                 w["_scope"] = json!([extra["metered_feature"], extra["normal_model_slug"]]);
                 // A bare old feature id contains no model identity. A lone remaining model
                 // cannot prove it was the one the user pinned before its sibling disappeared.
-                w["_legacyBase"] = json!(extra["metered_feature"].is_null() || extra["normal_model_slug"].is_null());
+                w["_legacyBase"] =
+                    json!(extra["metered_feature"].is_null() || extra["normal_model_slug"].is_null());
                 // Include the raw service identifiers, before slugging, and the period.
                 let identity = json!([w["_scope"], extra["limit_name"], id, w["windowMinutes"]]);
                 w["_stableId"] = json!(format!("extra:{}", crate::accounts::sha(&identity.to_string())));
@@ -165,7 +241,10 @@ fn walk_windows(v: &Value, path: &str, now: i64, out: &mut Vec<Value>, depth: u8
         return;
     }
     if let Some(mut w) = codex_window(v, path, None, now) {
-        w["_stableId"] = json!(format!("path:{}", crate::accounts::sha(&json!([path, w["windowMinutes"]]).to_string())));
+        w["_stableId"] = json!(format!(
+            "path:{}",
+            crate::accounts::sha(&json!([path, w["windowMinutes"]]).to_string())
+        ));
         out.push(w);
         return;
     }
@@ -275,7 +354,12 @@ pub fn claude_windows(body: &Value) -> Vec<Value> {
             out.push(w);
         }
     }
-    out.sort_by_key(|v| ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"].iter().position(|k| v["id"] == *k).unwrap_or(99));
+    out.sort_by_key(|v| {
+        ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"]
+            .iter()
+            .position(|k| v["id"] == *k)
+            .unwrap_or(99)
+    });
     out
 }
 
@@ -292,7 +376,12 @@ pub struct FetchError {
 }
 impl FetchError {
     pub fn new(code: &str, message: impl Into<M>, retryable: bool) -> Self {
-        Self { code: code.into(), message: message.into(), retryable, retry_after: None }
+        Self {
+            code: code.into(),
+            message: message.into(),
+            retryable,
+            retry_after: None,
+        }
     }
 }
 
@@ -302,9 +391,13 @@ pub fn classify(r: &Response) -> FetchError {
         401 => FetchError::new("auth", T::ExpiredSignIn, false),
         403 => FetchError::new("forbidden", T::Forbidden, false),
         429 => FetchError {
-            retry_after: r.retry_after, ..FetchError::new("rate_limited", T::RateLimited, true)
+            retry_after: r.retry_after,
+            ..FetchError::new("rate_limited", T::RateLimited, true)
         },
-        500..=599 => FetchError { retry_after: r.retry_after, ..FetchError::new("server", M::server_error(r.status.to_string()), true) },
+        500..=599 => FetchError {
+            retry_after: r.retry_after,
+            ..FetchError::new("server", M::server_error(r.status.to_string()), true)
+        },
         s => FetchError::new("http", M::unexpected_http(s.to_string()), true),
     }
 }
@@ -325,7 +418,8 @@ pub fn send(http: &dyn Http, mut request: Request, deadline: Instant) -> Result<
     if !(200..300).contains(&r.status) {
         return Err(classify(&r));
     }
-    r.body.ok_or_else(|| FetchError::new("schema", T::UnreadableQuota, true))
+    r.body
+        .ok_or_else(|| FetchError::new("schema", T::UnreadableQuota, true))
 }
 
 /// What a lookup needs. Built under the backend lock, used without it.
@@ -379,8 +473,16 @@ pub struct Fetched {
 
 /// Profile is a separate, bounded job; it must never delay quota publication.
 pub fn fetch_profile(http: &dyn Http, job: &Job) -> Result<Value, FetchError> {
-    let token = job.token.as_deref().ok_or_else(|| FetchError::new("unsupported", T::ProfileUnavailable, false))?;
-    let profile = send(http, Request::get("https://api.anthropic.com/api/oauth/profile", token).header("anthropic-beta", "oauth-2025-04-20"), Instant::now() + DEADLINE)?;
+    let token = job
+        .token
+        .as_deref()
+        .ok_or_else(|| FetchError::new("unsupported", T::ProfileUnavailable, false))?;
+    let profile = send(
+        http,
+        Request::get("https://api.anthropic.com/api/oauth/profile", token)
+            .header("anthropic-beta", "oauth-2025-04-20"),
+        Instant::now() + DEADLINE,
+    )?;
     let mut out = json!({});
     for (target, source) in [
         ("accountId", &profile["account"]["uuid"]),
@@ -398,23 +500,62 @@ pub fn fetch_profile(http: &dyn Http, job: &Job) -> Result<Value, FetchError> {
 
 /// `fetch` that turns a panic into an error, so the provider's in-flight slot is always
 /// released by `finish`.
-pub fn fetch_guarded(http: &dyn Http, config: &crate::paths::Config, job: &Job, now: i64) -> Result<Fetched, FetchError> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(http, config, job, now)))
-        .unwrap_or_else(|_| Err(FetchError::new("internal", T::InternalLookup, true)))
+pub fn fetch_guarded(
+    http: &dyn Http,
+    config: &crate::paths::Config,
+    job: &Job,
+    now: i64,
+) -> Result<Fetched, FetchError> {
+    fetch_guarded_with_cli_cache(http, config, job, now, crate::agy::CliCache::Reuse)
 }
 
-pub fn fetch(http: &dyn Http, config: &crate::paths::Config, job: &Job, now: i64) -> Result<Fetched, FetchError> {
+pub(crate) fn fetch_guarded_with_cli_cache(
+    http: &dyn Http,
+    config: &crate::paths::Config,
+    job: &Job,
+    now: i64,
+    cache: crate::agy::CliCache,
+) -> Result<Fetched, FetchError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fetch_with_cli_cache(http, config, job, now, cache)
+    }))
+    .unwrap_or_else(|_| Err(FetchError::new("internal", T::InternalLookup, true)))
+}
+
+pub fn fetch(
+    http: &dyn Http,
+    config: &crate::paths::Config,
+    job: &Job,
+    now: i64,
+) -> Result<Fetched, FetchError> {
+    fetch_with_cli_cache(http, config, job, now, crate::agy::CliCache::Reuse)
+}
+
+fn fetch_with_cli_cache(
+    http: &dyn Http,
+    config: &crate::paths::Config,
+    job: &Job,
+    now: i64,
+    cache: crate::agy::CliCache,
+) -> Result<Fetched, FetchError> {
     if !config.live_usage {
         return Err(FetchError::new("disabled", T::LiveDisabled, false));
     }
     if job.expired && job.provider == Provider::Agy {
         let deadline = Instant::now() + DEADLINE;
-        let mut out = Fetched { account: json!({}), ..Default::default() };
+        let mut out = Fetched {
+            account: json!({}),
+            ..Default::default()
+        };
         crate::agy::fetch_expired(config, job.token.as_deref(), deadline, &mut out)?;
         let observed = config.clock.now_ms();
         for w in &mut out.windows {
-            if w["observedAt"].is_null() { w["observedAt"] = json!(iso(observed)); }
-            if w["origin"].is_null() { w["origin"] = json!("cli"); }
+            if w["observedAt"].is_null() {
+                w["observedAt"] = json!(iso(observed));
+            }
+            if w["origin"].is_null() {
+                w["origin"] = json!("cli");
+            }
         }
         return Ok(out);
     }
@@ -422,7 +563,11 @@ pub fn fetch(http: &dyn Http, config: &crate::paths::Config, job: &Job, now: i64
         return Err(FetchError::new("expired", T::CodexTokenExpired, false));
     }
     if job.expired && job.provider != Provider::Claude {
-        return Err(FetchError::new("expired", M::token_expired(job.provider.label()), false));
+        return Err(FetchError::new(
+            "expired",
+            M::token_expired(job.provider.label()),
+            false,
+        ));
     }
     let Some(token) = job.token.as_deref() else {
         return Err(if job.provider == Provider::Agy {
@@ -432,10 +577,19 @@ pub fn fetch(http: &dyn Http, config: &crate::paths::Config, job: &Job, now: i64
         });
     };
     let deadline = Instant::now() + DEADLINE;
-    let mut out = Fetched { account: json!({}), ..Default::default() };
+    let mut out = Fetched {
+        account: json!({}),
+        ..Default::default()
+    };
     match job.provider {
         Provider::Claude => {
-            let usage = send(http, Request::get("https://api.anthropic.com/api/oauth/usage", token).header("anthropic-beta", "oauth-2025-04-20"), deadline).map_err(|e| {
+            let usage = send(
+                http,
+                Request::get("https://api.anthropic.com/api/oauth/usage", token)
+                    .header("anthropic-beta", "oauth-2025-04-20"),
+                deadline,
+            )
+            .map_err(|e| {
                 if e.code == "auth" {
                     if job.expired {
                         FetchError::new("expired", T::ClaudeTokenExpired, false)
@@ -465,7 +619,7 @@ pub fn fetch(http: &dyn Http, config: &crate::paths::Config, job: &Job, now: i64
             }
             out.windows = codex_windows(&body, now);
         }
-        Provider::Agy => crate::agy::fetch(http, config, job, token, deadline, &mut out)?,
+        Provider::Agy => crate::agy::fetch_with_cache(http, config, job, token, deadline, &mut out, cache)?,
     }
     if out.windows.is_empty() && out.disabled_ids.is_empty() {
         return Err(FetchError::new("schema", T::QuotaFormatChanged, true));

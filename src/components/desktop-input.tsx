@@ -36,15 +36,24 @@ export function DesktopInput({ refresh }: { refresh: () => void }) {
   }, [menu]);
   useEffect(() => {
     const keydown = (e: KeyboardEvent) => {
-      if (menu && e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); setMenu(null); return; }
+      if (menu && e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setMenu(null);
+        return;
+      }
       const key = shortcutOf(e);
       if (!key) return;
       e.preventDefault();
       if (menu || document.querySelector("dialog[open]") || e.repeat) return;
       if (key === "refresh") refresh();
       else {
-        const tab = key === "settings" ? document.querySelector<HTMLButtonElement>('[data-tab="settings"]')
-          : typeof key === "number" ? document.querySelectorAll<HTMLButtonElement>('[role=tablist] [role=tab]')[key - 1] : null;
+        const tab =
+          key === "settings"
+            ? document.querySelector<HTMLButtonElement>('[data-tab="settings"]')
+            : typeof key === "number"
+              ? document.querySelectorAll<HTMLButtonElement>("[role=tablist] [role=tab]")[key - 1]
+              : null;
         tab?.click();
         tab?.focus({ preventScroll: true });
       }
@@ -56,7 +65,9 @@ export function DesktopInput({ refresh }: { refresh: () => void }) {
       setMenu(text ? { x: e.clientX, y: e.clientY, text } : null);
     };
     const close = () => setMenu(null);
-    const outside = (event: PointerEvent) => { if (!box.current?.contains(event.target as Node)) close(); };
+    const outside = (event: PointerEvent) => {
+      if (!box.current?.contains(event.target as Node)) close();
+    };
     window.addEventListener("keydown", keydown, true);
     window.addEventListener("contextmenu", context);
     window.addEventListener("pointerdown", outside);
@@ -70,10 +81,26 @@ export function DesktopInput({ refresh }: { refresh: () => void }) {
       window.removeEventListener("resize", close);
     };
   }, [menu, refresh]);
-  return menu ? <div ref={box} popover="manual" className="fixed inset-auto m-0 rounded border border-border-strong bg-surface p-1 text-ink shadow-lg">
-    <button type="button" className="min-h-8 min-w-8 rounded px-4 py-1.5 text-xs hover:bg-surface-2" onClick={async () => {
-      setFeedback({ ok: await copyTextWithFallback(menu.text) });
-      setMenu(null);
-    }}>{tr("copy")}</button>
-  </div> : feedback ? <span role="status" className="copy-feedback">{tr(feedback.ok ? "copiedBrief" : "copyUnavailable")}</span> : null;
+  return menu ? (
+    <div
+      ref={box}
+      popover="manual"
+      className="fixed inset-auto m-0 rounded border border-border-strong bg-surface p-1 text-ink shadow-lg"
+    >
+      <button
+        type="button"
+        className="min-h-8 min-w-8 rounded px-4 py-1.5 text-xs hover:bg-surface-2"
+        onClick={async () => {
+          setFeedback({ ok: await copyTextWithFallback(menu.text) });
+          setMenu(null);
+        }}
+      >
+        {tr("copy")}
+      </button>
+    </div>
+  ) : feedback ? (
+    <span role="status" className="copy-feedback">
+      {tr(feedback.ok ? "copiedBrief" : "copyUnavailable")}
+    </span>
+  ) : null;
 }

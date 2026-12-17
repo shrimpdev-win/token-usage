@@ -32,7 +32,8 @@ const RANK: Record<Severity, number> = { warn: 1, critical: 2 };
 /** Points (percent remaining) a limit must recover past a threshold before it alerts again. */
 export const ALERT_REARM_MARGIN = 5;
 
-const keyOf = (provider: string, account: string, window: string) => `${provider}\u001f${account}\u001f${window}`;
+const keyOf = (provider: string, account: string, window: string) =>
+  `${provider}\u001f${account}\u001f${window}`;
 
 export type AlertThresholds = Pick<AppSettings, "warnPercent" | "criticalPercent">;
 type AlertOptions = AlertThresholds & Pick<AppSettings, "mutedAlerts">;
@@ -72,7 +73,7 @@ export function collectAlerts(providers: ProviderStatus[], settings: AlertOption
 /** key -> the most severe level the user dismissed for it. */
 type Dismissal = Severity | { level: Severity; end: number; observed?: number };
 export type Dismissed = Record<string, Dismissal>;
-const level = (d: Dismissal) => typeof d === "string" ? d : d.level;
+const level = (d: Dismissal) => (typeof d === "string" ? d : d.level);
 
 export function visibleAlerts(alerts: Alert[], dismissed: Dismissed): Alert[] {
   return alerts.filter((a) => {
@@ -84,9 +85,14 @@ export function visibleAlerts(alerts: Alert[], dismissed: Dismissed): Alert[] {
 export function dismiss(dismissed: Dismissed, alerts: Alert[]): Dismissed {
   const next = { ...dismissed };
   for (const a of alerts) {
-    next[a.key] = a.cycleEnd !== undefined && Number.isFinite(a.cycleEnd)
-      ? { level: a.severity, end: a.cycleEnd, observed: Number.isFinite(a.observedAt) ? a.observedAt : undefined }
-      : a.severity;
+    next[a.key] =
+      a.cycleEnd !== undefined && Number.isFinite(a.cycleEnd)
+        ? {
+            level: a.severity,
+            end: a.cycleEnd,
+            observed: Number.isFinite(a.observedAt) ? a.observedAt : undefined,
+          }
+        : a.severity;
   }
   return next;
 }
@@ -123,7 +129,12 @@ function mergeDismissal(a: Dismissal, b: Dismissal): Dismissal {
  * CRITICAL + margin -> lowered to warn, so a new critical drop shows again.
  * Returns the same object when nothing changed.
  */
-export function reconcile(dismissed: Dismissed, providers: ProviderStatus[], settings: AlertOptions = {}, now = Date.now()): Dismissed {
+export function reconcile(
+  dismissed: Dismissed,
+  providers: ProviderStatus[],
+  settings: AlertOptions = {},
+  now = Date.now(),
+): Dismissed {
   const warn = settings.warnPercent ?? ALERT_REMAINING_WARN;
   const critical = settings.criticalPercent ?? ALERT_REMAINING_CRITICAL;
   const current = new Map<string, ProviderStatus["windows"][number]>();
@@ -141,8 +152,13 @@ export function reconcile(dismissed: Dismissed, providers: ProviderStatus[], set
       continue;
     }
     const [provider, account, ...suffix] = original.split("\u001f");
-    const owner = providers.find(p => p.provider === provider && p.activeAccountId && (p.issueAccount ?? p.activeAccountId) === account);
-    const k = owner && account ? keyOf(owner.provider, account, resolveWindowId(suffix.join("\u001f"), owner.windows)) : original;
+    const owner = providers.find(
+      (p) => p.provider === provider && p.activeAccountId && (p.issueAccount ?? p.activeAccountId) === account,
+    );
+    const k =
+      owner && account
+        ? keyOf(owner.provider, account, resolveWindowId(suffix.join("\u001f"), owner.windows))
+        : original;
     if (k !== original) changed = true;
     const existing = merged.get(k);
     merged.set(k, existing ? mergeDismissal(existing, v) : v);
@@ -163,7 +179,7 @@ export function reconcile(dismissed: Dismissed, providers: ProviderStatus[], set
         changed = true;
         continue;
       }
-      if (typeof v === "string" || (v.observed === undefined || observed > v.observed)) {
+      if (typeof v === "string" || v.observed === undefined || observed > v.observed) {
         entry = { level: level(v), end: typeof v === "object" && observed >= v.end ? v.end : end, observed };
         changed = true;
       }
@@ -184,7 +200,13 @@ export function reconcile(dismissed: Dismissed, providers: ProviderStatus[], set
 export function alertText(a: Alert, now = Date.now(), metric: DisplayMetric = "remaining"): string {
   const who = a.account ? `${a.provider} (${a.account})` : a.provider;
   const reset = fmtResetFull(a.resetsAt, now);
-  return tr(metric === "used" ? "alertQuotaUsed" : "alertQuota", who, a.label, fmtMetric(100 - a.remaining, metric), reset ? ` · ${reset}` : "");
+  return tr(
+    metric === "used" ? "alertQuotaUsed" : "alertQuota",
+    who,
+    a.label,
+    fmtMetric(100 - a.remaining, metric),
+    reset ? ` · ${reset}` : "",
+  );
 }
 
 /** "소진" only when nothing is left; a low reading is "거의 소진", not exhausted. */
@@ -198,7 +220,18 @@ export function parseDismissed(raw: string | null): Dismissed {
   try {
     const v: unknown = JSON.parse(raw ?? "{}");
     if (!v || typeof v !== "object" || Array.isArray(v)) return {};
-    return Object.fromEntries(Object.entries(v).filter(([, s]) => s === "warn" || s === "critical" || (s && typeof s === "object" && (s.level === "warn" || s.level === "critical") && Number.isFinite(s.end) && (s.observed === undefined || Number.isFinite(s.observed))))) as Dismissed;
+    return Object.fromEntries(
+      Object.entries(v).filter(
+        ([, s]) =>
+          s === "warn" ||
+          s === "critical" ||
+          (s &&
+            typeof s === "object" &&
+            (s.level === "warn" || s.level === "critical") &&
+            Number.isFinite(s.end) &&
+            (s.observed === undefined || Number.isFinite(s.observed))),
+      ),
+    ) as Dismissed;
   } catch {
     return {};
   }

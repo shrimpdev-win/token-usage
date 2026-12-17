@@ -128,7 +128,10 @@ impl Drop for KeyringEntry {
 pub trait KeyringReader: Send + Sync {
     fn read_password(&self, target: &str) -> Result<Option<String>, M>;
     fn read_entry(&self, target: &str) -> Result<Option<KeyringEntry>, M> {
-        Ok(self.read_password(target)?.map(|password| KeyringEntry { password, last_written: None }))
+        Ok(self.read_password(target)?.map(|password| KeyringEntry {
+            password,
+            last_written: None,
+        }))
     }
     fn write_password(&self, _target: &str, _username: &str, _password: &str) -> Result<(), M> {
         Err(T::CodexKeyringReadOnly.into())
@@ -214,7 +217,9 @@ fn with_config_reader<R>(config: &Config, f: impl FnOnce(&dyn KeyringReader) -> 
 /// First 16 lowercase hex chars of SHA-256 over the canonicalized `CODEX_HOME` path string,
 /// matching `compute_store_key` and `compute_keyring_account` in `openai/codex`.
 pub fn home_hash(codex_home: &Path) -> String {
-    let canonical = codex_home.canonicalize().unwrap_or_else(|_| codex_home.to_path_buf());
+    let canonical = codex_home
+        .canonicalize()
+        .unwrap_or_else(|_| codex_home.to_path_buf());
     let path_str = canonical.to_string_lossy();
     let hex = crate::accounts::sha(&path_str);
     hex.get(..16).unwrap_or(&hex).to_string()
@@ -240,12 +245,12 @@ pub fn secrets_file_path(codex_home: &Path) -> PathBuf {
     codex_home.join("secrets").join("codex_auth.age")
 }
 
-
 /// A missing config uses the CLI defaults. An unreadable or malformed config must not authorize a write.
 pub fn load_config(codex_home: &Path) -> Result<CodexStoreConfig, M> {
     let path = codex_home.join("config.toml");
-    let Some(bytes) = crate::accounts::read_bounded(&path, MAX_CONFIG_BYTES)
-        .map_err(|_| T::CodexConfigUnreadable)? else {
+    let Some(bytes) =
+        crate::accounts::read_bounded(&path, MAX_CONFIG_BYTES).map_err(|_| T::CodexConfigUnreadable)?
+    else {
         return Ok(CodexStoreConfig::default());
     };
     let raw = std::str::from_utf8(&bytes).map_err(|_| T::CodexConfigEncoding)?;
@@ -255,15 +260,17 @@ pub fn load_config(codex_home: &Path) -> Result<CodexStoreConfig, M> {
 pub fn parse_config_toml(text: &str) -> Result<CodexStoreConfig, M> {
     #[derive(Default, Deserialize)]
     #[serde(default)]
-    struct Features { secret_auth_storage: Option<bool> }
+    struct Features {
+        secret_auth_storage: Option<bool>,
+    }
     #[derive(Deserialize)]
     struct Settings {
         cli_auth_credentials_store: Option<String>,
         #[serde(default)]
         features: Features,
     }
-    let settings: Settings = toml::from_str(text.trim_start_matches('\u{feff}'))
-        .map_err(|_| T::CodexConfigInvalid)?;
+    let settings: Settings =
+        toml::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| T::CodexConfigInvalid)?;
     let mode = match settings.cli_auth_credentials_store.as_deref() {
         None => StoreMode::DefaultFile,
         Some("file") => StoreMode::File,
@@ -277,7 +284,10 @@ pub fn parse_config_toml(text: &str) -> Result<CodexStoreConfig, M> {
         Some(false) => KeyringBackend::Direct,
         None => KeyringBackend::default_for_platform(),
     };
-    Ok(CodexStoreConfig { mode, keyring_backend })
+    Ok(CodexStoreConfig {
+        mode,
+        keyring_backend,
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -368,7 +378,11 @@ fn canonicalize_stable(path: &Path) -> PathBuf {
         if let Some(name) = current.file_name() {
             tail.push(name.to_os_string());
             if let Some(parent) = current.parent() {
-                let candidate = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+                let candidate = if parent.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    parent
+                };
                 if let Ok(mut base) = candidate.canonicalize() {
                     for component in tail.into_iter().rev() {
                         base.push(component);
@@ -388,12 +402,19 @@ fn canonicalize_stable(path: &Path) -> PathBuf {
 fn cache_key(path: &Path) -> String {
     let normalized = canonicalize_stable(path);
     let key = normalized.to_string_lossy().into_owned();
-    if cfg!(windows) { key.to_lowercase() } else { key }
+    if cfg!(windows) {
+        key.to_lowercase()
+    } else {
+        key
+    }
 }
 
 fn evict_secrets_cache(path: &Path) {
     let key = cache_key(path);
-    secrets_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+    secrets_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&key);
 }
 
 #[cfg(test)]
@@ -404,7 +425,11 @@ fn decrypt_call_counts() -> &'static Mutex<HashMap<String, usize>> {
 
 #[cfg(test)]
 pub(crate) fn decrypt_call_count(path: &Path) -> usize {
-    *decrypt_call_counts().lock().unwrap().get(&cache_key(path)).unwrap_or(&0)
+    *decrypt_call_counts()
+        .lock()
+        .unwrap()
+        .get(&cache_key(path))
+        .unwrap_or(&0)
 }
 
 fn wipe_u16(words: &mut [u16]) {
@@ -424,7 +449,12 @@ pub(crate) fn decode_utf16_password(blob: &mut [u8]) -> Result<Option<String>, M
         crate::secure::wipe_bytes(blob);
         return Err(T::CodexKeyringEncoding.into());
     }
-    let mut words: Vec<u16> = blob.as_chunks::<2>().0.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
+    let mut words: Vec<u16> = blob
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u16::from_le_bytes(pair))
+        .collect();
     crate::secure::wipe_bytes(blob);
     let decoded = String::from_utf16(&words).map_err(|_| M::from(T::CodexKeyringString));
     wipe_u16(&mut words);
@@ -474,29 +504,45 @@ fn decrypt_codex_auth_file(path: &Path, ciphertext: &[u8], passphrase: String) -
     // Release the cache mutex before scrypt so unrelated threads are never blocked.
     #[cfg(test)]
     {
-        *decrypt_call_counts().lock().unwrap().entry(key.clone()).or_insert(0) += 1;
+        *decrypt_call_counts()
+            .lock()
+            .unwrap()
+            .entry(key.clone())
+            .or_insert(0) += 1;
     }
     let outcome: Result<Option<String>, M> = (|| {
         let mut identity = age::scrypt::Identity::new(age::secrecy::SecretString::from(passphrase.take()));
         identity.set_max_work_factor(MAX_SCRYPT_WORK_FACTOR);
-        let mut plaintext = age::decrypt(&identity, ciphertext)
-            .map_err(|_| M::from(T::CodexDecryptFailed))?;
+        let mut plaintext =
+            age::decrypt(&identity, ciphertext).map_err(|_| M::from(T::CodexDecryptFailed))?;
         let parsed_result: Result<SecretsFile, _> = serde_json::from_slice(&plaintext);
         crate::secure::wipe_bytes(&mut plaintext);
-        let mut parsed = parsed_result
-            .map_err(|_| M::from(T::CodexEncryptedFormat))?;
-        let version = if parsed.version == 0 { SECRETS_VERSION } else { parsed.version };
+        let mut parsed = parsed_result.map_err(|_| M::from(T::CodexEncryptedFormat))?;
+        let version = if parsed.version == 0 {
+            SECRETS_VERSION
+        } else {
+            parsed.version
+        };
         if version > SECRETS_VERSION {
             return Err(T::CodexStoreVersion.into());
         }
         Ok(parsed.secrets.remove(CODEX_AUTH_CANONICAL_KEY))
     })();
-    cache_decryption_result(key, ciphertext_hash, passphrase_hash, &outcome, crate::secure::protect_memory);
+    cache_decryption_result(
+        key,
+        ciphertext_hash,
+        passphrase_hash,
+        &outcome,
+        crate::secure::protect_memory,
+    );
     outcome
 }
 
 fn cache_decryption_result(
-    key: String, ciphertext_hash: [u8; 32], passphrase_hash: [u8; 32], outcome: &Result<Option<String>, M>,
+    key: String,
+    ciphertext_hash: [u8; 32],
+    passphrase_hash: [u8; 32],
+    outcome: &Result<Option<String>, M>,
     protect: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
 ) {
     let result = match outcome {
@@ -504,7 +550,10 @@ fn cache_decryption_result(
             // Only Windows provides same-process encryption for this cache.
             let protected = cfg!(windows).then(|| protect(plain.as_bytes())).flatten();
             let Some(bytes) = protected else {
-                secrets_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                secrets_cache()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&key);
                 return;
             };
             Ok(Some(CachedPayload(bytes)))
@@ -520,7 +569,16 @@ fn cache_decryption_result(
             cache.remove(&oldest_key);
         }
     }
-    cache.insert(key, CachedSecrets { ciphertext_hash, passphrase_hash, result, cached_at: now, seq: next_cache_seq() });
+    cache.insert(
+        key,
+        CachedSecrets {
+            ciphertext_hash,
+            passphrase_hash,
+            result,
+            cached_at: now,
+            seq: next_cache_seq(),
+        },
+    );
 }
 
 fn read_auth_file(codex_home: &Path) -> Result<Option<String>, M> {
@@ -531,7 +589,10 @@ fn read_auth_file(codex_home: &Path) -> Result<Option<String>, M> {
         .transpose()
 }
 
-fn read_secrets_keyring(codex_home: &Path, keyring: &dyn KeyringReader) -> Result<Option<(String, PathBuf, Option<SystemTime>)>, M> {
+fn read_secrets_keyring(
+    codex_home: &Path,
+    keyring: &dyn KeyringReader,
+) -> Result<Option<(String, PathBuf, Option<SystemTime>)>, M> {
     let path = secrets_file_path(codex_home);
     let ciphertext = match crate::accounts::read_bounded(&path, MAX_CREDENTIAL_BYTES) {
         Ok(Some(bytes)) => bytes,
@@ -556,7 +617,10 @@ fn read_secrets_keyring(codex_home: &Path, keyring: &dyn KeyringReader) -> Resul
             return Err(e);
         }
     };
-    let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok().or(entry.last_written);
+    let mtime = fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .or(entry.last_written);
     Ok(decrypt_codex_auth_file(&path, &ciphertext, entry.password.clone())?.map(|raw| (raw, path, mtime)))
 }
 
@@ -575,7 +639,11 @@ struct Selected {
     target: WriteTarget,
 }
 
-fn read_keyring(home: &Path, primary: KeyringBackend, reader: &dyn KeyringReader) -> Result<Option<(String, Option<SystemTime>, KeyringBackend)>, M> {
+fn read_keyring(
+    home: &Path,
+    primary: KeyringBackend,
+    reader: &dyn KeyringReader,
+) -> Result<Option<(String, Option<SystemTime>, KeyringBackend)>, M> {
     let secondary = match primary {
         KeyringBackend::Direct => KeyringBackend::Secrets,
         KeyringBackend::Secrets => KeyringBackend::Direct,
@@ -583,8 +651,11 @@ fn read_keyring(home: &Path, primary: KeyringBackend, reader: &dyn KeyringReader
     let mut first_err: Option<M> = None;
     for backend in [primary, secondary] {
         let attempt = match backend {
-            KeyringBackend::Direct => read_direct_keyring(home, reader).map(|opt| opt.map(|e| (e.password.clone(), e.last_written, backend))),
-            KeyringBackend::Secrets => read_secrets_keyring(home, reader).map(|opt| opt.map(|(raw, _, mtime)| (raw, mtime, backend))),
+            KeyringBackend::Direct => read_direct_keyring(home, reader)
+                .map(|opt| opt.map(|e| (e.password.clone(), e.last_written, backend))),
+            KeyringBackend::Secrets => {
+                read_secrets_keyring(home, reader).map(|opt| opt.map(|(raw, _, mtime)| (raw, mtime, backend)))
+            }
         };
         match attempt {
             Ok(Some(found)) => return Ok(Some(found)),
@@ -605,20 +676,35 @@ fn select(home: &Path, reader: &dyn KeyringReader) -> Result<Selected, M> {
     let file = |raw: String, readonly| {
         let modified = fs::metadata(auth_file_path(home)).and_then(|m| m.modified()).ok();
         Selected {
-            auth: Some(CodexAuth { raw, source: CodexSource::File, backend: None, readonly }),
+            auth: Some(CodexAuth {
+                raw,
+                source: CodexSource::File,
+                backend: None,
+                readonly,
+            }),
             modified,
             readonly,
             target: WriteTarget::File,
         }
     };
     if cfg.mode == StoreMode::Ephemeral {
-        return Ok(Selected { auth: None, modified: None, readonly: Some(EPHEMERAL_READONLY), target: WriteTarget::File });
+        return Ok(Selected {
+            auth: None,
+            modified: None,
+            readonly: Some(EPHEMERAL_READONLY),
+            target: WriteTarget::File,
+        });
     }
     if cfg.mode == StoreMode::File {
         // Explicit `cli_auth_credentials_store = "file"` never falls back to OS keyring.
         return Ok(match read_auth_file(home)? {
             Some(raw) => file(raw, None),
-            None => Selected { auth: None, modified: None, readonly: None, target: WriteTarget::File },
+            None => Selected {
+                auth: None,
+                modified: None,
+                readonly: None,
+                target: WriteTarget::File,
+            },
         });
     }
     if cfg.mode == StoreMode::DefaultFile {
@@ -627,18 +713,33 @@ fn select(home: &Path, reader: &dyn KeyringReader) -> Result<Selected, M> {
         }
         return match read_keyring(home, cfg.keyring_backend, reader) {
             Ok(Some((raw, modified, backend))) => Ok(Selected {
-                auth: Some(CodexAuth { raw, source: CodexSource::Keyring, backend: Some(backend), readonly: None }),
+                auth: Some(CodexAuth {
+                    raw,
+                    source: CodexSource::Keyring,
+                    backend: Some(backend),
+                    readonly: None,
+                }),
                 modified,
                 readonly: None,
                 target: WriteTarget::Keyring(backend),
             }),
-            Ok(None) => Ok(Selected { auth: None, modified: None, readonly: None, target: WriteTarget::File }),
+            Ok(None) => Ok(Selected {
+                auth: None,
+                modified: None,
+                readonly: None,
+                target: WriteTarget::File,
+            }),
             Err(err) => Err(err),
         };
     }
     match read_keyring(home, cfg.keyring_backend, reader) {
         Ok(Some((raw, modified, backend))) => Ok(Selected {
-            auth: Some(CodexAuth { raw, source: CodexSource::Keyring, backend: Some(backend), readonly: None }),
+            auth: Some(CodexAuth {
+                raw,
+                source: CodexSource::Keyring,
+                backend: Some(backend),
+                readonly: None,
+            }),
             modified,
             readonly: None,
             target: WriteTarget::Keyring(backend),
@@ -655,7 +756,12 @@ fn select(home: &Path, reader: &dyn KeyringReader) -> Result<Selected, M> {
             } else {
                 WriteTarget::File
             };
-            Ok(Selected { auth: None, modified: None, readonly: None, target })
+            Ok(Selected {
+                auth: None,
+                modified: None,
+                readonly: None,
+                target,
+            })
         }
     }
 }
@@ -676,14 +782,23 @@ pub fn write_target(home: &Path, config: &Config) -> Result<WriteTarget, M> {
     Ok(selected.target)
 }
 
-pub fn read_keyring_backend(home: &Path, backend: KeyringBackend, config: &Config) -> Result<Option<String>, M> {
+pub fn read_keyring_backend(
+    home: &Path,
+    backend: KeyringBackend,
+    config: &Config,
+) -> Result<Option<String>, M> {
     with_config_reader(config, |reader| match backend {
         KeyringBackend::Direct => Ok(read_direct_keyring(home, reader)?.map(|e| e.password.clone())),
         KeyringBackend::Secrets => Ok(read_secrets_keyring(home, reader)?.map(|(raw, _, _)| raw)),
     })
 }
 
-pub fn write_keyring_backend(home: &Path, backend: KeyringBackend, auth_json: Option<&str>, config: &Config) -> Result<(), M> {
+pub fn write_keyring_backend(
+    home: &Path,
+    backend: KeyringBackend,
+    auth_json: Option<&str>,
+    config: &Config,
+) -> Result<(), M> {
     with_config_reader(config, |reader| match backend {
         KeyringBackend::Direct => {
             let target = direct_keyring_target(home);
@@ -699,15 +814,20 @@ pub fn write_keyring_backend(home: &Path, backend: KeyringBackend, auth_json: Op
 fn write_secrets_keyring(home: &Path, auth_json: Option<&str>, reader: &dyn KeyringReader) -> Result<(), M> {
     let path = secrets_file_path(home);
     let target = secrets_keyring_target(home);
-    let entry = reader.read_entry(&target)?.ok_or_else(|| M::from(T::CodexDecryptionKeyMissing))?;
+    let entry = reader
+        .read_entry(&target)?
+        .ok_or_else(|| M::from(T::CodexDecryptionKeyMissing))?;
     let mut passphrase = ZeroizeString::new(entry.password.clone());
     let mut parsed = match crate::accounts::read_bounded(&path, MAX_CREDENTIAL_BYTES)
         .map_err(|e| M::read_codex_auth_file("codex_auth.age", e))?
     {
         Some(ciphertext) => {
-            let mut identity = age::scrypt::Identity::new(age::secrecy::SecretString::from(passphrase.0.clone().unwrap_or_default()));
+            let mut identity = age::scrypt::Identity::new(age::secrecy::SecretString::from(
+                passphrase.0.clone().unwrap_or_default(),
+            ));
             identity.set_max_work_factor(MAX_SCRYPT_WORK_FACTOR);
-            let mut plaintext = age::decrypt(&identity, &ciphertext).map_err(|_| M::from(T::CodexDecryptFailed))?;
+            let mut plaintext =
+                age::decrypt(&identity, &ciphertext).map_err(|_| M::from(T::CodexDecryptFailed))?;
             let decoded: Result<SecretsFile, _> = serde_json::from_slice(&plaintext);
             crate::secure::wipe_bytes(&mut plaintext);
             let file = decoded.map_err(|_| M::from(T::CodexEncryptedFormat))?;
@@ -716,12 +836,21 @@ fn write_secrets_keyring(home: &Path, auth_json: Option<&str>, reader: &dyn Keyr
             }
             file
         }
-        None => SecretsFile { version: SECRETS_VERSION, secrets: BTreeMap::new() },
+        None => SecretsFile {
+            version: SECRETS_VERSION,
+            secrets: BTreeMap::new(),
+        },
     };
     parsed.version = SECRETS_VERSION;
     match auth_json {
-        Some(raw) => { parsed.secrets.insert(CODEX_AUTH_CANONICAL_KEY.to_string(), raw.to_owned()); }
-        None => { parsed.secrets.remove(CODEX_AUTH_CANONICAL_KEY); }
+        Some(raw) => {
+            parsed
+                .secrets
+                .insert(CODEX_AUTH_CANONICAL_KEY.to_string(), raw.to_owned());
+        }
+        None => {
+            parsed.secrets.remove(CODEX_AUTH_CANONICAL_KEY);
+        }
     }
     let mut plain = serde_json::to_vec(&parsed).map_err(|e| e.to_string())?;
     let mut recipient = age::scrypt::Recipient::new(age::secrecy::SecretString::from(passphrase.take()));
@@ -763,11 +892,25 @@ fn last_refresh_time(raw: &str) -> Option<SystemTime> {
 /// (`auth.json` / `codex_auth.age` mtime, `CREDENTIALW.LastWritten`, or `last_refresh`).
 pub fn home_rank(home: &Path, config: &Config) -> (u8, Option<SystemTime>) {
     match with_config_reader(config, |reader| select(home, reader)) {
-        Ok(Selected { auth: Some(mut auth), modified, .. }) => {
-            let name = if auth.source == CodexSource::File { "auth.json" } else { crate::accounts::CODEX_KEYRING };
+        Ok(Selected {
+            auth: Some(mut auth),
+            modified,
+            ..
+        }) => {
+            let name = if auth.source == CodexSource::File {
+                "auth.json"
+            } else {
+                crate::accounts::CODEX_KEYRING
+            };
             let time = modified.or_else(|| last_refresh_time(&auth.raw));
             let files = BTreeMap::from([(name.to_owned(), std::mem::take(&mut auth.raw))]);
-            match crate::accounts::parse_login_at(crate::provider::Provider::Codex, home, files, None, config.clock.now_ms()) {
+            match crate::accounts::parse_login_at(
+                crate::provider::Provider::Codex,
+                home,
+                files,
+                None,
+                config.clock.now_ms(),
+            ) {
                 Ok(login) if !login.expired => (4, time),
                 Ok(_) => (3, time),
                 Err(_) => (2, None),
@@ -781,12 +924,15 @@ pub fn home_rank(home: &Path, config: &Config) -> (u8, Option<SystemTime>) {
 
 #[cfg(windows)]
 mod sys {
-    use super::{M, T};
     use super::{decode_utf16_password, filetime_to_system_time, KeyringEntry};
+    use super::{M, T};
     use std::ptr::null_mut;
     use windows_sys::Win32::{
         Foundation::{GetLastError, ERROR_NOT_FOUND},
-        Security::Credentials::{CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC},
+        Security::Credentials::{
+            CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
+            CRED_TYPE_GENERIC,
+        },
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -797,7 +943,9 @@ mod sys {
     /// preserving `CREDENTIALW.LastWritten` for multi-home freshness ranking.
     pub fn read_utf16_entry(target: &str) -> Result<Option<KeyringEntry>, M> {
         let name = wide(target);
-        let _guard = crate::secure::wincred_lock().read().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::secure::wincred_lock()
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         let (mut blob, last_written) = unsafe {
             let mut p: *mut CREDENTIALW = null_mut();
             let ok = CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut p);
@@ -826,7 +974,10 @@ mod sys {
             (bytes, written)
         };
         drop(_guard);
-        Ok(decode_utf16_password(&mut blob)?.map(|password| KeyringEntry { password, last_written }))
+        Ok(decode_utf16_password(&mut blob)?.map(|password| KeyringEntry {
+            password,
+            last_written,
+        }))
     }
 
     pub fn write_utf16_entry(target: &str, username: &str, password: &str) -> Result<(), M> {
@@ -841,14 +992,20 @@ mod sys {
             Comment: null_mut(),
             LastWritten: unsafe { std::mem::zeroed() },
             CredentialBlobSize: blob_len,
-            CredentialBlob: if utf16_bytes.is_empty() { null_mut() } else { utf16_bytes.as_mut_ptr() },
+            CredentialBlob: if utf16_bytes.is_empty() {
+                null_mut()
+            } else {
+                utf16_bytes.as_mut_ptr()
+            },
             Persist: CRED_PERSIST_LOCAL_MACHINE,
             AttributeCount: 0,
             Attributes: null_mut(),
             TargetAlias: null_mut(),
             UserName: user_w.as_mut_ptr(),
         };
-        let _guard = crate::secure::wincred_lock().write().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::secure::wincred_lock()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         let ok = unsafe { CredWriteW(&cred, 0) };
         crate::secure::wipe_bytes(&mut utf16_bytes);
         if ok == 0 {
@@ -859,7 +1016,9 @@ mod sys {
 
     pub fn delete_utf16_entry(target: &str) -> Result<(), M> {
         let target_w = wide(target);
-        let _guard = crate::secure::wincred_lock().write().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::secure::wincred_lock()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         let ok = unsafe { CredDeleteW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0) };
         let code = unsafe { GetLastError() };
         if ok == 0 && code != ERROR_NOT_FOUND {
@@ -884,7 +1043,11 @@ mod sys {
 }
 
 #[cfg(test)]
-pub(crate) fn encrypt_raw_secrets_for_test(payload: &serde_json::Value, passphrase: &str, work_factor: u8) -> Vec<u8> {
+pub(crate) fn encrypt_raw_secrets_for_test(
+    payload: &serde_json::Value,
+    passphrase: &str,
+    work_factor: u8,
+) -> Vec<u8> {
     let plain = serde_json::to_vec(payload).unwrap();
     let mut recipient = age::scrypt::Recipient::new(age::secrecy::SecretString::from(passphrase.to_string()));
     recipient.set_work_factor(work_factor);
@@ -922,13 +1085,22 @@ mod tests {
     }
     impl FakeKeyring {
         fn insert(&self, target: impl Into<String>, value: impl Into<String>) {
-            self.entries.lock().unwrap().insert(target.into(), Ok((value.into(), None)));
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(target.into(), Ok((value.into(), None)));
         }
         fn insert_with_time(&self, target: impl Into<String>, value: impl Into<String>, written: SystemTime) {
-            self.entries.lock().unwrap().insert(target.into(), Ok((value.into(), Some(written))));
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(target.into(), Ok((value.into(), Some(written))));
         }
         fn insert_err(&self, target: impl Into<String>, err: impl Into<M>) {
-            self.entries.lock().unwrap().insert(target.into(), Err(err.into()));
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(target.into(), Err(err.into()));
         }
         fn remove(&self, target: &str) {
             self.entries.lock().unwrap().remove(target);
@@ -936,11 +1108,16 @@ mod tests {
     }
     impl KeyringReader for FakeKeyring {
         fn read_password(&self, target: &str) -> Result<Option<String>, M> {
-            Ok(self.read_entry(target)?.map(|mut e| std::mem::take(&mut e.password)))
+            Ok(self
+                .read_entry(target)?
+                .map(|mut e| std::mem::take(&mut e.password)))
         }
         fn read_entry(&self, target: &str) -> Result<Option<KeyringEntry>, M> {
             match self.entries.lock().unwrap().get(target) {
-                Some(Ok((v, t))) => Ok(Some(KeyringEntry { password: v.clone(), last_written: *t })),
+                Some(Ok((v, t))) => Ok(Some(KeyringEntry {
+                    password: v.clone(),
+                    last_written: *t,
+                })),
                 Some(Err(e)) => Err(e.clone()),
                 None => Ok(None),
             }
@@ -952,7 +1129,12 @@ mod tests {
         let def = parse_config_toml("").unwrap();
         assert_eq!(def.mode, StoreMode::DefaultFile);
         assert_eq!(def.keyring_backend, KeyringBackend::default_for_platform());
-        assert_eq!(parse_config_toml(r#"cli_auth_credentials_store = "file""#).unwrap().mode, StoreMode::File);
+        assert_eq!(
+            parse_config_toml(r#"cli_auth_credentials_store = "file""#)
+                .unwrap()
+                .mode,
+            StoreMode::File
+        );
 
         let auto_direct = parse_config_toml(
             r#"
@@ -962,7 +1144,8 @@ mod tests {
             [features]
             secret_auth_storage = false # disable secrets
             "#,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(auto_direct.mode, StoreMode::Auto);
         assert_eq!(auto_direct.keyring_backend, KeyringBackend::Direct);
 
@@ -971,14 +1154,25 @@ mod tests {
             cli_auth_credentials_store = 'keyring'
             features.secret_auth_storage = true
             "#,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(dotted.mode, StoreMode::Keyring);
         assert_eq!(dotted.keyring_backend, KeyringBackend::Secrets);
 
         let eph = parse_config_toml(r#"cli_auth_credentials_store = "ephemeral""#).unwrap();
         assert_eq!(eph.mode, StoreMode::Ephemeral);
-        assert_eq!(parse_config_toml(r#""cli_auth_credentials_store" = "keyring""#).unwrap().mode, StoreMode::Keyring);
-        for invalid in ["cli_auth_credentials_store = 42", "cli_auth_credentials_store = 'other'", "[features", "features.secret_auth_storage = 'true'"] {
+        assert_eq!(
+            parse_config_toml(r#""cli_auth_credentials_store" = "keyring""#)
+                .unwrap()
+                .mode,
+            StoreMode::Keyring
+        );
+        for invalid in [
+            "cli_auth_credentials_store = 42",
+            "cli_auth_credentials_store = 'other'",
+            "[features",
+            "features.secret_auth_storage = 'true'",
+        ] {
             assert!(parse_config_toml(invalid).is_err());
         }
     }
@@ -996,7 +1190,11 @@ mod tests {
         assert!(auth.raw.contains("file-tok"));
 
         // 2. keyring mode with Secrets backend (codex_auth.age + secrets|<hash>.codex) and decryption cache
-        fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true\n").unwrap();
+        fs::write(
+            home.join("config.toml"),
+            "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true\n",
+        )
+        .unwrap();
         let pass = "dGVzdC1wYXNzcGhyYXNlLTMyLWJ5dGVzLXNlZWQ=";
         let encrypted = encrypt_codex_auth_for_test(r#"{"tokens":{"access_token":"age-tok-1"}}"#, pass);
         fs::create_dir_all(home.join("secrets")).unwrap();
@@ -1023,14 +1221,25 @@ mod tests {
         assert_eq!(decrypt_call_count(&age_path), before + 2);
 
         // 3. keyring mode with Direct backend (cli|<hash>.Codex Auth)
-        fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = false\n").unwrap();
-        keyring.insert(direct_keyring_target(home), r#"{"tokens":{"access_token":"direct-tok"}}"#);
+        fs::write(
+            home.join("config.toml"),
+            "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = false\n",
+        )
+        .unwrap();
+        keyring.insert(
+            direct_keyring_target(home),
+            r#"{"tokens":{"access_token":"direct-tok"}}"#,
+        );
         let direct = read_with(home, keyring.as_ref()).unwrap().unwrap();
         assert_eq!(direct.source, CodexSource::Keyring);
         assert!(direct.raw.contains("direct-tok"));
 
         // 4. auto mode prefers keyring, falls back to auth.json when keyring fails or is empty
-        fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"auto\"\n[features]\nsecret_auth_storage = false\n").unwrap();
+        fs::write(
+            home.join("config.toml"),
+            "cli_auth_credentials_store = \"auto\"\n[features]\nsecret_auth_storage = false\n",
+        )
+        .unwrap();
         let auto_kr = read_with(home, keyring.as_ref()).unwrap().unwrap();
         assert_eq!(auto_kr.source, CodexSource::Keyring);
         assert!(auto_kr.raw.contains("direct-tok"));
@@ -1048,7 +1257,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         let keyring = Arc::new(FakeKeyring::default());
-        keyring.insert(direct_keyring_target(home), r#"{"tokens":{"access_token":"fallback-direct"}}"#);
+        keyring.insert(
+            direct_keyring_target(home),
+            r#"{"tokens":{"access_token":"fallback-direct"}}"#,
+        );
         let auth = read_with(home, keyring.as_ref()).unwrap().unwrap();
         assert_eq!(auth.source, CodexSource::Keyring);
         assert!(auth.raw.contains("fallback-direct"));
@@ -1061,7 +1273,13 @@ mod tests {
         format!("{header}.{body}.sig")
     }
 
-    fn codex_auth_json(email: &str, account_id: &str, access_exp_secs: i64, id_exp_secs: i64, last_refresh: &str) -> String {
+    fn codex_auth_json(
+        email: &str,
+        account_id: &str,
+        access_exp_secs: i64,
+        id_exp_secs: i64,
+        last_refresh: &str,
+    ) -> String {
         let access = jwt_with_payload(serde_json::json!({ "exp": access_exp_secs }));
         let id = jwt_with_payload(serde_json::json!({
             "email": email,
@@ -1086,8 +1304,12 @@ mod tests {
 
     struct FixedClock(i64);
     impl crate::clock::Clock for FixedClock {
-        fn now_ms(&self) -> i64 { self.0 }
-        fn monotonic_ms(&self) -> i64 { self.0 }
+        fn now_ms(&self) -> i64 {
+            self.0
+        }
+        fn monotonic_ms(&self) -> i64 {
+            self.0
+        }
     }
 
     fn test_config(codex_homes: Vec<PathBuf>, data: PathBuf, now_ms: i64) -> Config {
@@ -1104,7 +1326,9 @@ mod tests {
             agy_cli: None,
             clock: Arc::new(FixedClock(now_ms)),
             userinfo_url: None,
-            custom_homes: Default::default(), allow_agy_cli: true, auto_discover: false,
+            custom_homes: Default::default(),
+            allow_agy_cli: true,
+            auto_discover: false,
             login_settle_ms: 0,
         }
     }
@@ -1119,16 +1343,32 @@ mod tests {
         let cfg = test_config(vec![home.clone()], dir.path().join("data"), now_ms);
 
         // id_token expired 1h ago & last_refresh 9 days ago, but access_token still valid (+1 day) -> NOT expired.
-        let valid = codex_auth_json("user@example.com", "acc-1", now_secs + 86_400, now_secs - 3_600, "2020-01-01T00:00:00Z");
+        let valid = codex_auth_json(
+            "user@example.com",
+            "acc-1",
+            now_secs + 86_400,
+            now_secs - 3_600,
+            "2020-01-01T00:00:00Z",
+        );
         fs::write(auth_file_path(&home), valid).unwrap();
-        let login = crate::accounts::read_login(crate::provider::Provider::Codex, &home, &cfg).unwrap().unwrap();
+        let login = crate::accounts::read_login(crate::provider::Provider::Codex, &home, &cfg)
+            .unwrap()
+            .unwrap();
         assert!(!login.expired);
         assert_eq!(login.email.as_deref(), Some("user@example.com"));
 
         // access_token expired 10s ago -> expired == true, and live::fetch must NOT make any HTTP call.
-        let expired = codex_auth_json("user@example.com", "acc-1", now_secs - 10, now_secs + 3_600, "2027-01-01T00:00:00Z");
+        let expired = codex_auth_json(
+            "user@example.com",
+            "acc-1",
+            now_secs - 10,
+            now_secs + 3_600,
+            "2027-01-01T00:00:00Z",
+        );
         fs::write(auth_file_path(&home), expired).unwrap();
-        let login = crate::accounts::read_login(crate::provider::Provider::Codex, &home, &cfg).unwrap().unwrap();
+        let login = crate::accounts::read_login(crate::provider::Provider::Codex, &home, &cfg)
+            .unwrap()
+            .unwrap();
         assert!(login.expired);
 
         struct PanicHttp;
@@ -1159,7 +1399,11 @@ mod tests {
         struct UnauthorizedHttp;
         impl crate::http::Http for UnauthorizedHttp {
             fn send(&self, _r: crate::http::Request) -> Result<crate::http::Response, crate::http::Failure> {
-                Ok(crate::http::Response { status: 401, retry_after: None, body: None })
+                Ok(crate::http::Response {
+                    status: 401,
+                    retry_after: None,
+                    body: None,
+                })
             }
         }
         let job = crate::live::Job {
@@ -1171,10 +1415,15 @@ mod tests {
             agy_project: None,
             want_email: false,
         };
-        let err = crate::live::fetch(&UnauthorizedHttp, &cfg, &job, 1_800_000_000_000).err().unwrap();
+        let err = crate::live::fetch(&UnauthorizedHttp, &cfg, &job, 1_800_000_000_000)
+            .err()
+            .unwrap();
         assert_eq!(err.code, "auth");
         assert!(!err.retryable);
-        assert!(err.message.at(crate::i18n::Locale::Ko).contains("Codex 앱 또는 CLI"));
+        assert!(err
+            .message
+            .at(crate::i18n::Locale::Ko)
+            .contains("Codex 앱 또는 CLI"));
     }
 
     #[test]
@@ -1188,25 +1437,49 @@ mod tests {
         let cfg = test_config(vec![home.clone()], dir.path().join("data"), now_ms);
 
         // Save a regular file-mode snapshot first so switch/remove have a real stored target.
-        let file_json = codex_auth_json("file@example.com", "acc-file", now_secs + 86_400, now_secs + 3_600, "2027-01-01T00:00:00Z");
+        let file_json = codex_auth_json(
+            "file@example.com",
+            "acc-file",
+            now_secs + 86_400,
+            now_secs + 3_600,
+            "2027-01-01T00:00:00Z",
+        );
         fs::write(auth_file_path(&home), &file_json).unwrap();
         let store = crate::accounts::Store::new(&cfg.data);
-        let file_login = crate::accounts::read_login(crate::provider::Provider::Codex, &home, &cfg).unwrap().unwrap();
+        let file_login = crate::accounts::read_login(crate::provider::Provider::Codex, &home, &cfg)
+            .unwrap()
+            .unwrap();
         assert!(!file_login.is_codex_keyring());
         assert!(store.capture(&file_login).unwrap());
         let saved_key = file_login.key.clone().unwrap();
 
         // Now switch the Codex home to keyring (Secrets backend) and remove auth.json.
         fs::remove_file(auth_file_path(&home)).unwrap();
-        fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true\n").unwrap();
-        let kr_json = codex_auth_json("keyring@example.com", "acc-kr", now_secs + 86_400, now_secs + 3_600, "2027-01-01T00:00:00Z");
+        fs::write(
+            home.join("config.toml"),
+            "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true\n",
+        )
+        .unwrap();
+        let kr_json = codex_auth_json(
+            "keyring@example.com",
+            "acc-kr",
+            now_secs + 86_400,
+            now_secs + 3_600,
+            "2027-01-01T00:00:00Z",
+        );
         let pass = "c2VjcmV0LWtleS1mb3Ita2V5cmluZy10ZXN0";
-        fs::write(secrets_file_path(&home), encrypt_codex_auth_for_test(&kr_json, pass)).unwrap();
+        fs::write(
+            secrets_file_path(&home),
+            encrypt_codex_auth_for_test(&kr_json, pass),
+        )
+        .unwrap();
         let keyring = Arc::new(FakeKeyring::default());
         keyring.insert(secrets_keyring_target(&home), pass);
 
         with_test_keyring(keyring, || {
-            let kr_login = crate::accounts::active_login(&cfg, crate::provider::Provider::Codex, None).unwrap().unwrap();
+            let kr_login = crate::accounts::active_login(&cfg, crate::provider::Provider::Codex, None)
+                .unwrap()
+                .unwrap();
             assert!(kr_login.is_codex_keyring());
             assert_eq!(kr_login.email.as_deref(), Some("keyring@example.com"));
             assert!(!kr_login.expired);
@@ -1216,12 +1489,20 @@ mod tests {
             let before = fs::read(secrets_file_path(&home)).unwrap();
             assert!(store.capture(&kr_login).unwrap());
             assert_eq!(store.count().unwrap(), 2);
-            let stale = ExpectedLogin { home: Some(crate::paths::display(&home)), active_account_id: Some(saved_key.clone()) };
-            let err = store.switch_from(&cfg, codex, &saved_key, None, Some(&stale)).unwrap_err();
+            let stale = ExpectedLogin {
+                home: Some(crate::paths::display(&home)),
+                active_account_id: Some(saved_key.clone()),
+            };
+            let err = store
+                .switch_from(&cfg, codex, &saved_key, None, Some(&stale))
+                .unwrap_err();
             assert_eq!(err.message, T::SourceChanged.into());
 
             let mut backend = Backend::new(cfg.clone(), Arc::new(crate::http::Reqwest::new()));
-            assert_eq!(backend.remove(codex, active_key), Err(T::CannotDeleteCurrent.into()));
+            assert_eq!(
+                backend.remove(codex, active_key),
+                Err(T::CannotDeleteCurrent.into())
+            );
             backend.remove(codex, &saved_key).unwrap();
             assert!(store.get(codex, &saved_key).is_none());
             assert!(store.get(codex, active_key).is_some());
@@ -1238,33 +1519,59 @@ mod tests {
         fs::create_dir_all(&home_a).unwrap();
         fs::create_dir_all(home_b.join("secrets")).unwrap();
 
-        let cfg = test_config(vec![home_a.clone(), home_b.clone()], dir.path().join("data"), 1_800_000_000_000);
+        let cfg = test_config(
+            vec![home_a.clone(), home_b.clone()],
+            dir.path().join("data"),
+            1_800_000_000_000,
+        );
 
         // An unreadable newer encrypted file does not shadow a usable file login.
         fs::write(auth_file_path(&home_a), r#"{"tokens":{"access_token":"old"}}"#).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(30));
         fs::write(secrets_file_path(&home_b), b"newer-age").unwrap();
-        assert_eq!(crate::accounts::active_home(&cfg, crate::provider::Provider::Codex, None).as_deref(), Some(home_a.as_path()));
+        assert_eq!(
+            crate::accounts::active_home(&cfg, crate::provider::Provider::Codex, None).as_deref(),
+            Some(home_a.as_path())
+        );
 
         // A stale auth.json under an ephemeral home must not shadow a Direct keyring login.
-        fs::write(home_a.join("config.toml"), "cli_auth_credentials_store = 'ephemeral'").unwrap();
+        fs::write(
+            home_a.join("config.toml"),
+            "cli_auth_credentials_store = 'ephemeral'",
+        )
+        .unwrap();
         fs::remove_file(secrets_file_path(&home_b)).unwrap();
         let keyring = Arc::new(FakeKeyring::default());
-        keyring.insert(direct_keyring_target(&home_b), r#"{"tokens":{"access_token":"kr"}}"#);
+        keyring.insert(
+            direct_keyring_target(&home_b),
+            r#"{"tokens":{"access_token":"kr"}}"#,
+        );
         with_test_keyring(keyring, || {
-            assert_eq!(crate::accounts::active_home(&cfg, crate::provider::Provider::Codex, None).as_deref(), Some(home_b.as_path()));
+            assert_eq!(
+                crate::accounts::active_home(&cfg, crate::provider::Provider::Codex, None).as_deref(),
+                Some(home_b.as_path())
+            );
         });
     }
 
     #[test]
     fn codex_restricted_stores_share_the_command_and_capture_permissions() {
-        use crate::{accounts::{account_actions, active_login, command_source, Store}, provider::Provider};
+        use crate::{
+            accounts::{account_actions, active_login, command_source, Store},
+            provider::Provider,
+        };
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("codex");
         fs::create_dir_all(home.join("secrets")).unwrap();
         let cfg = test_config(vec![home.clone()], tmp.path().join("data"), 1_800_000_000_000);
         let store = Store::new(&cfg.data);
-        let fixture = codex_auth_json("fixture@example.com", "team", 2_000_000_000, 2_000_000_000, "2026-01-01T00:00:00Z");
+        let fixture = codex_auth_json(
+            "fixture@example.com",
+            "team",
+            2_000_000_000,
+            2_000_000_000,
+            "2026-01-01T00:00:00Z",
+        );
         fs::write(auth_file_path(&home), fixture).unwrap();
         let file = active_login(&cfg, Provider::Codex, None).unwrap().unwrap();
         let key = file.key.as_ref().unwrap();
@@ -1284,7 +1591,8 @@ mod tests {
         let err = store.switch(&cfg, Provider::Codex, key, None).unwrap_err();
         assert!(err.message.at(crate::i18n::Locale::Ko).contains("임시 세션"));
         assert!(!store.recovery_pending(Provider::Codex) && !auth_file_path(&home).exists());
-        let mut backend = crate::backend::Backend::new(cfg.clone(), std::sync::Arc::new(crate::http::Reqwest::new()));
+        let mut backend =
+            crate::backend::Backend::new(cfg.clone(), std::sync::Arc::new(crate::http::Reqwest::new()));
         backend.remove(Provider::Codex, key).unwrap();
         assert!(store.get(Provider::Codex, key).is_none());
         fs::write(&settings, [0xff]).unwrap();
@@ -1301,22 +1609,44 @@ mod tests {
         let mut cfg = test_config(vec![home.clone()], dir.path().join("data"), now_secs * 1000);
         cfg.login_settle_ms = 60_000;
 
-        fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true\n").unwrap();
-        let kr_json = codex_auth_json("settle@example.com", "acc-s", now_secs + 86_400, now_secs + 3_600, "2027-01-01T00:00:00Z");
+        fs::write(
+            home.join("config.toml"),
+            "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true\n",
+        )
+        .unwrap();
+        let kr_json = codex_auth_json(
+            "settle@example.com",
+            "acc-s",
+            now_secs + 86_400,
+            now_secs + 3_600,
+            "2027-01-01T00:00:00Z",
+        );
         let pass = "c2V0dGxlLXRlc3QtcGFzc3BocmFzZS0zMg==";
-        fs::write(secrets_file_path(&home), encrypt_codex_auth_for_test(&kr_json, pass)).unwrap();
+        fs::write(
+            secrets_file_path(&home),
+            encrypt_codex_auth_for_test(&kr_json, pass),
+        )
+        .unwrap();
         let keyring = Arc::new(FakeKeyring::default());
         keyring.insert(secrets_keyring_target(&home), pass);
 
         with_test_keyring(keyring, || {
-            let login = crate::accounts::read_login(crate::provider::Provider::Codex, &home, &cfg).unwrap().unwrap();
-            assert!(!login.settled, "freshly written codex_auth.age must mark login unsettled");
+            let login = crate::accounts::read_login(crate::provider::Provider::Codex, &home, &cfg)
+                .unwrap()
+                .unwrap();
+            assert!(
+                !login.settled,
+                "freshly written codex_auth.age must mark login unsettled"
+            );
         });
     }
 
     #[test]
     fn explicit_file_mode_never_falls_back_to_keyring_or_orphan_age_file() {
-        use crate::{accounts::{account_actions, active_login, Store}, provider::Provider};
+        use crate::{
+            accounts::{account_actions, active_login, Store},
+            provider::Provider,
+        };
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("codex");
         fs::create_dir_all(home.join("secrets")).unwrap();
@@ -1325,7 +1655,13 @@ mod tests {
         let store = Store::new(&cfg.data);
 
         // Save an account in file mode, then log out (delete auth.json) while explicit mode="file".
-        let file_json = codex_auth_json("file@example.com", "acc-file", now_secs + 86_400, now_secs + 3_600, "2027-01-01T00:00:00Z");
+        let file_json = codex_auth_json(
+            "file@example.com",
+            "acc-file",
+            now_secs + 86_400,
+            now_secs + 3_600,
+            "2027-01-01T00:00:00Z",
+        );
         fs::write(auth_file_path(&home), &file_json).unwrap();
         let saved = active_login(&cfg, Provider::Codex, None).unwrap().unwrap();
         let saved_key = saved.key.clone().unwrap();
@@ -1333,10 +1669,17 @@ mod tests {
         fs::remove_file(auth_file_path(&home)).unwrap();
 
         // Explicit `file` mode + leftover Direct keyring entry + orphan codex_auth.age (no passphrase).
-        fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"file\"\n").unwrap();
+        fs::write(
+            home.join("config.toml"),
+            "cli_auth_credentials_store = \"file\"\n",
+        )
+        .unwrap();
         fs::write(secrets_file_path(&home), b"orphan-unreadable-age").unwrap();
         let keyring = Arc::new(FakeKeyring::default());
-        keyring.insert(direct_keyring_target(&home), r#"{"tokens":{"access_token":"old-direct"}}"#);
+        keyring.insert(
+            direct_keyring_target(&home),
+            r#"{"tokens":{"access_token":"old-direct"}}"#,
+        );
 
         with_test_keyring(keyring, || {
             assert!(active_login(&cfg, Provider::Codex, None).unwrap().is_none());
@@ -1353,12 +1696,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         fs::create_dir_all(home.join("secrets")).unwrap();
-        fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true\n").unwrap();
+        fs::write(
+            home.join("config.toml"),
+            "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true\n",
+        )
+        .unwrap();
         // Primary (`Secrets`) errors because passphrase is missing for existing codex_auth.age.
         fs::write(secrets_file_path(home), b"orphan-age-without-passphrase").unwrap();
         // Secondary (`Direct`) holds a valid credential.
         let keyring = Arc::new(FakeKeyring::default());
-        keyring.insert(direct_keyring_target(home), r#"{"tokens":{"access_token":"direct-ok"}}"#);
+        keyring.insert(
+            direct_keyring_target(home),
+            r#"{"tokens":{"access_token":"direct-ok"}}"#,
+        );
 
         let auth = read_with(home, keyring.as_ref()).unwrap().unwrap();
         assert_eq!(auth.source, CodexSource::Keyring);
@@ -1370,7 +1720,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         fs::create_dir_all(home.join("secrets")).unwrap();
-        fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true\n").unwrap();
+        fs::write(
+            home.join("config.toml"),
+            "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true\n",
+        )
+        .unwrap();
         let age_path = secrets_file_path(home);
         let keyring = Arc::new(FakeKeyring::default());
 
@@ -1379,7 +1733,9 @@ mod tests {
         let encrypted = encrypt_codex_auth_for_test(r#"{"tokens":{"access_token":"tok"}}"#, ok_pass);
         fs::write(&age_path, &encrypted).unwrap();
         let err = read_with(home, keyring.as_ref()).err().unwrap();
-        assert!(err.at(crate::i18n::Locale::Ko).contains("복호화 키를 찾지 못했습니다"));
+        assert!(err
+            .at(crate::i18n::Locale::Ko)
+            .contains("복호화 키를 찾지 못했습니다"));
         assert_eq!(decrypt_call_count(&age_path), 0);
 
         // 2) Wrong passphrase -> error is cached (no repeat scrypt on identical bytes+passphrase).
@@ -1387,19 +1743,31 @@ mod tests {
         assert!(read_with(home, keyring.as_ref()).is_err());
         assert_eq!(decrypt_call_count(&age_path), 1);
         assert!(read_with(home, keyring.as_ref()).is_err());
-        assert_eq!(decrypt_call_count(&age_path), 1, "decryption failure must be cached");
+        assert_eq!(
+            decrypt_call_count(&age_path),
+            1,
+            "decryption failure must be cached"
+        );
 
         // 3) Unsupported version: 2 -> error is cached.
         let v2 = encrypt_raw_secrets_for_test(&serde_json::json!({"version": 2, "secrets": {}}), ok_pass, 10);
         fs::write(&age_path, &v2).unwrap();
         keyring.insert(secrets_keyring_target(home), ok_pass);
-        assert!(read_with(home, keyring.as_ref()).err().unwrap().at(crate::i18n::Locale::Ko).contains("버전"));
+        assert!(read_with(home, keyring.as_ref())
+            .err()
+            .unwrap()
+            .at(crate::i18n::Locale::Ko)
+            .contains("버전"));
         assert_eq!(decrypt_call_count(&age_path), 2);
         assert!(read_with(home, keyring.as_ref()).is_err());
         assert_eq!(decrypt_call_count(&age_path), 2);
 
         // 4) Missing `global/CODEX_AUTH` key -> Ok(None), cached.
-        let empty_map = encrypt_raw_secrets_for_test(&serde_json::json!({"version": 1, "secrets": {"global/OTHER": "x"}}), ok_pass, 10);
+        let empty_map = encrypt_raw_secrets_for_test(
+            &serde_json::json!({"version": 1, "secrets": {"global/OTHER": "x"}}),
+            ok_pass,
+            10,
+        );
         fs::write(&age_path, &empty_map).unwrap();
         assert!(read_with(home, keyring.as_ref()).unwrap().is_none());
         assert_eq!(decrypt_call_count(&age_path), 3);
@@ -1422,7 +1790,11 @@ mod tests {
         let inserted_key = cache_key(&age_path);
         assert!(secrets_cache().lock().unwrap().contains_key(&inserted_key));
         fs::remove_file(&age_path).unwrap();
-        assert_eq!(cache_key(&age_path), inserted_key, "cache key must remain identical after file deletion");
+        assert_eq!(
+            cache_key(&age_path),
+            inserted_key,
+            "cache key must remain identical after file deletion"
+        );
         assert!(read_with(home, keyring.as_ref()).unwrap().is_none());
         assert!(!secrets_cache().lock().unwrap().contains_key(&inserted_key));
 
@@ -1448,7 +1820,9 @@ mod tests {
         {
             let mut cache = secrets_cache().lock().unwrap();
             let entry = cache.get_mut(&inserted_key).unwrap();
-            entry.cached_at = Instant::now().checked_sub(SECRETS_CACHE_TTL + Duration::from_secs(1)).unwrap();
+            entry.cached_at = Instant::now()
+                .checked_sub(SECRETS_CACHE_TTL + Duration::from_secs(1))
+                .unwrap();
         }
         assert!(read_with(home, keyring.as_ref()).unwrap().is_some());
         assert_eq!(decrypt_call_count(&age_path), calls_before_ttl + 1);
@@ -1470,12 +1844,28 @@ mod tests {
         fs::create_dir_all(&home_direct).unwrap();
         fs::create_dir_all(&home_file).unwrap();
         let now_secs: i64 = 1_800_000_000;
-        let cfg = test_config(vec![home_direct.clone(), home_file.clone()], dir.path().join("data"), now_secs * 1000);
+        let cfg = test_config(
+            vec![home_direct.clone(), home_file.clone()],
+            dir.path().join("data"),
+            now_secs * 1000,
+        );
 
         // Case 1: home_file has an expired auth.json with a real file mtime; home_direct has a valid Direct keyring (even without LastWritten).
-        let expired_file = codex_auth_json("old@example.com", "acc-old", now_secs - 3_600, now_secs - 7_200, "2026-01-01T00:00:00Z");
+        let expired_file = codex_auth_json(
+            "old@example.com",
+            "acc-old",
+            now_secs - 3_600,
+            now_secs - 7_200,
+            "2026-01-01T00:00:00Z",
+        );
         fs::write(auth_file_path(&home_file), expired_file).unwrap();
-        let valid_direct = codex_auth_json("fresh@example.com", "acc-fresh", now_secs + 86_400, now_secs + 3_600, "2026-06-01T00:00:00Z");
+        let valid_direct = codex_auth_json(
+            "fresh@example.com",
+            "acc-fresh",
+            now_secs + 86_400,
+            now_secs + 3_600,
+            "2026-06-01T00:00:00Z",
+        );
         let keyring = Arc::new(FakeKeyring::default());
         keyring.insert(direct_keyring_target(&home_direct), &valid_direct);
 
@@ -1488,9 +1878,18 @@ mod tests {
         });
 
         // Case 2: Both valid; home_direct has a newer LastWritten than home_file's mtime.
-        let valid_file = codex_auth_json("file@example.com", "acc-f", now_secs + 86_400, now_secs + 3_600, "2026-01-01T00:00:00Z");
+        let valid_file = codex_auth_json(
+            "file@example.com",
+            "acc-f",
+            now_secs + 86_400,
+            now_secs + 3_600,
+            "2026-01-01T00:00:00Z",
+        );
         fs::write(auth_file_path(&home_file), valid_file).unwrap();
-        let file_mtime = fs::metadata(auth_file_path(&home_file)).unwrap().modified().unwrap();
+        let file_mtime = fs::metadata(auth_file_path(&home_file))
+            .unwrap()
+            .modified()
+            .unwrap();
         let newer = file_mtime + Duration::from_secs(60);
         keyring.insert_with_time(direct_keyring_target(&home_direct), &valid_direct, newer);
 
@@ -1509,8 +1908,14 @@ mod tests {
         let sample = Path::new("/nonexistent/codex-home-vector");
         let expected_hash = &crate::accounts::sha(&sample.to_string_lossy())[..16];
         assert_eq!(expected_hash.len(), 16);
-        assert_eq!(direct_keyring_target(sample), format!("cli|{expected_hash}.Codex Auth"));
-        assert_eq!(secrets_keyring_target(sample), format!("secrets|{expected_hash}.codex"));
+        assert_eq!(
+            direct_keyring_target(sample),
+            format!("cli|{expected_hash}.Codex Auth")
+        );
+        assert_eq!(
+            secrets_keyring_target(sample),
+            format!("secrets|{expected_hash}.codex")
+        );
 
         // UTF-16LE decoding: empty -> None, valid ASCII+Unicode -> Some, odd bytes & lone surrogate -> Err.
         let mut empty = vec![];
@@ -1518,8 +1923,14 @@ mod tests {
 
         let text = "hello-한글-🔑";
         let mut utf16_bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        assert_eq!(decode_utf16_password(&mut utf16_bytes).unwrap().as_deref(), Some(text));
-        assert!(utf16_bytes.iter().all(|&b| b == 0), "decoded blob bytes must be wiped");
+        assert_eq!(
+            decode_utf16_password(&mut utf16_bytes).unwrap().as_deref(),
+            Some(text)
+        );
+        assert!(
+            utf16_bytes.iter().all(|&b| b == 0),
+            "decoded blob bytes must be wiped"
+        );
 
         let mut odd = vec![0x41, 0x00, 0x42];
         assert!(decode_utf16_password(&mut odd).is_err());
@@ -1530,7 +1941,10 @@ mod tests {
         // Windows FILETIME conversion: 0 -> None, Unix epoch (1970-01-01) -> UNIX_EPOCH, known 2026 timestamp.
         assert_eq!(filetime_to_system_time(0, 0), None);
         let unix_epoch_ticks: u64 = 11_644_473_600 * 10_000_000;
-        assert_eq!(filetime_to_system_time(unix_epoch_ticks as u32, (unix_epoch_ticks >> 32) as u32), Some(UNIX_EPOCH));
+        assert_eq!(
+            filetime_to_system_time(unix_epoch_ticks as u32, (unix_epoch_ticks >> 32) as u32),
+            Some(UNIX_EPOCH)
+        );
         let t_ticks: u64 = (11_644_473_600 + 1_800_000_000) * 10_000_000 + 5_000_000;
         assert_eq!(
             filetime_to_system_time(t_ticks as u32, (t_ticks >> 32) as u32),
@@ -1549,21 +1963,45 @@ mod tests {
         }));
         let raw = serde_json::json!({ "tokens": { "access_token": access_only } }).to_string();
         let files = BTreeMap::from([("auth.json".to_owned(), raw)]);
-        let login = crate::accounts::parse_login_at(crate::provider::Provider::Codex, Path::new("."), files, None, now_secs * 1000).unwrap();
+        let login = crate::accounts::parse_login_at(
+            crate::provider::Provider::Codex,
+            Path::new("."),
+            files,
+            None,
+            now_secs * 1000,
+        )
+        .unwrap();
         assert_eq!(login.email.as_deref(), Some("solo@example.com"));
         assert_eq!(login.plan.as_deref(), Some("plus"));
         assert!(login.key.is_some());
 
         // 2) No account_id, no user_id/sub, only email -> legacy ":email" key (not unidentified).
         let id_only_email = jwt_with_payload(serde_json::json!({ "email": "legacy@example.com" }));
-        let raw2 = serde_json::json!({ "tokens": { "access_token": "plain-tok", "id_token": id_only_email } }).to_string();
+        let raw2 =
+            serde_json::json!({ "tokens": { "access_token": "plain-tok", "id_token": id_only_email } })
+                .to_string();
         let files2 = BTreeMap::from([("auth.json".to_owned(), raw2)]);
-        let login2 = crate::accounts::parse_login_at(crate::provider::Provider::Codex, Path::new("."), files2, None, now_secs * 1000).unwrap();
+        let login2 = crate::accounts::parse_login_at(
+            crate::provider::Provider::Codex,
+            Path::new("."),
+            files2,
+            None,
+            now_secs * 1000,
+        )
+        .unwrap();
         assert_eq!(login2.key.as_deref(), Some(":legacy@example.com"));
 
         // 3) Corrupt keyring JSON error message must not expose internal `"codex-keyring"` key name.
         let bad_kr = BTreeMap::from([(crate::accounts::CODEX_KEYRING.to_owned(), "{broken".to_owned())]);
-        let err = crate::accounts::parse_login_at(crate::provider::Provider::Codex, Path::new("."), bad_kr, None, now_secs * 1000).err().unwrap();
+        let err = crate::accounts::parse_login_at(
+            crate::provider::Provider::Codex,
+            Path::new("."),
+            bad_kr,
+            None,
+            now_secs * 1000,
+        )
+        .err()
+        .unwrap();
         assert!(!err.at(crate::i18n::Locale::Ko).contains("codex-keyring"));
         assert!(err.at(crate::i18n::Locale::Ko).contains("Codex 키링"));
     }
@@ -1579,8 +2017,12 @@ mod tests {
 
         struct StepClock(AtomicI64);
         impl crate::clock::Clock for StepClock {
-            fn now_ms(&self) -> i64 { self.0.load(Ordering::SeqCst) }
-            fn monotonic_ms(&self) -> i64 { self.0.load(Ordering::SeqCst) }
+            fn now_ms(&self) -> i64 {
+                self.0.load(Ordering::SeqCst)
+            }
+            fn monotonic_ms(&self) -> i64 {
+                self.0.load(Ordering::SeqCst)
+            }
         }
         struct CountingHttp(AtomicUsize);
         impl Http for CountingHttp {
@@ -1604,12 +2046,22 @@ mod tests {
         let home = dir.path().join("codex-app");
         fs::create_dir_all(home.join("secrets")).unwrap();
         // Codex desktop app using Windows keyring (`Secrets`: codex_auth.age + Credential Manager), no CLI `auth.json`.
-        fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true\n").unwrap();
+        fs::write(
+            home.join("config.toml"),
+            "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true\n",
+        )
+        .unwrap();
 
         let t0_secs: i64 = 1_800_000_000;
         let clock = Arc::new(StepClock(AtomicI64::new(t0_secs * 1000)));
         let pass = "YXBwLW9ubHktbGlmZWN5Y2xlLXBhc3M=";
-        let tok1 = codex_auth_json("appuser@example.com", "acc-app", t0_secs + 3600, t0_secs + 3600, "2027-01-01T00:00:00Z");
+        let tok1 = codex_auth_json(
+            "appuser@example.com",
+            "acc-app",
+            t0_secs + 3600,
+            t0_secs + 3600,
+            "2027-01-01T00:00:00Z",
+        );
         fs::write(secrets_file_path(&home), encrypt_codex_auth_for_test(&tok1, pass)).unwrap();
         let keyring = Arc::new(FakeKeyring::default());
         keyring.insert(secrets_keyring_target(&home), pass);
@@ -1621,12 +2073,19 @@ mod tests {
 
         with_test_keyring(keyring, || {
             // 1) Initial lookup succeeds.
-            let (job, ticket) = backend.begin(Provider::Codex, false).expect("initial lookup must start");
+            let (job, ticket) = backend
+                .begin(Provider::Codex, false)
+                .expect("initial lookup must start");
             let res = crate::live::fetch(http.as_ref(), &cfg, &job, clock.0.load(Ordering::SeqCst));
             backend.finish(ticket, res);
             assert_eq!(http.0.load(Ordering::SeqCst), 1);
             let snap = backend.snapshot();
-            let codex = snap["providers"].as_array().unwrap().iter().find(|p| p["provider"] == "codex").unwrap();
+            let codex = snap["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["provider"] == "codex")
+                .unwrap();
             assert_eq!(codex["authenticated"], true);
             assert_eq!(codex["account"]["email"], "appuser@example.com");
             assert_eq!(codex["windows"][0]["freshness"], "fresh");
@@ -1634,29 +2093,51 @@ mod tests {
 
             // 2) Token expires after 2 hours -> lookup returns `expired` (retryable=false) with 0 new HTTP calls.
             clock.0.store((t0_secs + 7200) * 1000, Ordering::SeqCst);
-            let (job, ticket) = backend.begin(Provider::Codex, false).expect("expired check must start");
+            let (job, ticket) = backend
+                .begin(Provider::Codex, false)
+                .expect("expired check must start");
             assert!(job.expired);
             let res = crate::live::fetch(http.as_ref(), &cfg, &job, clock.0.load(Ordering::SeqCst));
             assert_eq!(res.as_ref().err().unwrap().code, "expired");
             backend.finish(ticket, res);
-            assert_eq!(http.0.load(Ordering::SeqCst), 1, "expired token must not hit network");
+            assert_eq!(
+                http.0.load(Ordering::SeqCst),
+                1,
+                "expired token must not hit network"
+            );
 
             // 3) Next automatic poll is suppressed while credentials remain unchanged.
             clock.0.store((t0_secs + 7500) * 1000, Ordering::SeqCst);
-            assert!(backend.begin(Provider::Codex, false).is_none(), "auto-polling must stop on expired token");
+            assert!(
+                backend.begin(Provider::Codex, false).is_none(),
+                "auto-polling must stop on expired token"
+            );
 
             // 4) User uses Codex app, which refreshes `codex_auth.age` (new fingerprint & future exp).
-            let tok2 = codex_auth_json("appuser@example.com", "acc-app", t0_secs + 90_000, t0_secs + 11_000, "2027-01-01T02:05:00Z");
+            let tok2 = codex_auth_json(
+                "appuser@example.com",
+                "acc-app",
+                t0_secs + 90_000,
+                t0_secs + 11_000,
+                "2027-01-01T02:05:00Z",
+            );
             fs::write(secrets_file_path(&home), encrypt_codex_auth_for_test(&tok2, pass)).unwrap();
 
             // 5) Next automatic poll detects the new fingerprint and succeeds cleanly!
-            let (job, ticket) = backend.begin(Provider::Codex, false).expect("refreshed credentials must resume auto-polling");
+            let (job, ticket) = backend
+                .begin(Provider::Codex, false)
+                .expect("refreshed credentials must resume auto-polling");
             assert!(!job.expired);
             let res = crate::live::fetch(http.as_ref(), &cfg, &job, clock.0.load(Ordering::SeqCst));
             backend.finish(ticket, res);
             assert_eq!(http.0.load(Ordering::SeqCst), 2);
             let snap = backend.snapshot();
-            let codex = snap["providers"].as_array().unwrap().iter().find(|p| p["provider"] == "codex").unwrap();
+            let codex = snap["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["provider"] == "codex")
+                .unwrap();
             assert!(codex["error"].is_null());
             assert_eq!(codex["windows"][0]["freshness"], "fresh");
         });

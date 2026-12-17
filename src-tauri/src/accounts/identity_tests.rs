@@ -16,8 +16,15 @@ fn agy_login(refresh: &str, email: Option<&str>, sub: Option<&str>) -> Login {
 
 fn codex_login(workspace: &str, user: &str, email: &str) -> Login {
     let claims = json!({"email":email, "https://api.openai.com/auth":{"chatgpt_user_id":user}});
-    let auth = json!({"tokens":{"access_token":"fixture-access","account_id":workspace,"id_token":jwt(claims)}});
-    parse_login(Provider::Codex, Path::new("fixture"), &BTreeMap::from([("auth.json".into(),auth.to_string())]), None).unwrap()
+    let auth =
+        json!({"tokens":{"access_token":"fixture-access","account_id":workspace,"id_token":jwt(claims)}});
+    parse_login(
+        Provider::Codex,
+        Path::new("fixture"),
+        &BTreeMap::from([("auth.json".into(), auth.to_string())]),
+        None,
+    )
+    .unwrap()
 }
 
 fn seed_v3(store: &Store, login: &Login, saved_at: &str, observed_at: &str, value: u8) -> PathBuf {
@@ -62,7 +69,9 @@ fn repeated_wrapper_logins_merge_old_rotations_and_keep_newest_history_independe
         assert!(!reopened.capture(&newer).unwrap());
     }
     assert!(!old_path.exists());
-    assert!(store.capture(&agy_login("r3", Some("person@example.invalid"), None)).unwrap());
+    assert!(store
+        .capture(&agy_login("r3", Some("person@example.invalid"), None))
+        .unwrap());
     assert_eq!(store.list(Provider::Agy).unwrap().len(), 1);
 }
 
@@ -90,7 +99,9 @@ fn confirmed_opaque_login_survives_restart_and_rotations_without_merging_unconfi
     seed_v3(&store, &original, EARLY, LATE, 70);
     let unrelated_path = seed_v3(&store, &unrelated, EARLY, LATE, 2);
     let before = fs::read(&unrelated_path).unwrap();
-    store.confirm_agy_subject(&original, "verified", "a@example.invalid").unwrap();
+    store
+        .confirm_agy_subject(&original, "verified", "a@example.invalid")
+        .unwrap();
     let key = subject_key("google", &["verified"]);
     let row = store.get(Provider::Agy, &key).unwrap();
     assert_eq!(row.windows[0]["utilization"], 70);
@@ -100,7 +111,9 @@ fn confirmed_opaque_login_survives_restart_and_rotations_without_merging_unconfi
     let mut rotated = agy_login("r2", None, None);
     store.restore_agy_subject(&mut rotated).unwrap();
     assert_ne!(rotated.key.as_ref(), Some(&key));
-    store.confirm_agy_subject(&rotated, "verified", "a@example.invalid").unwrap();
+    store
+        .confirm_agy_subject(&rotated, "verified", "a@example.invalid")
+        .unwrap();
     assert_eq!(store.get(Provider::Agy, &key).unwrap().files, rotated.files);
     assert_eq!(fs::read(&unrelated_path).unwrap(), before);
     assert_eq!(store.list(Provider::Agy).unwrap().len(), 2);
@@ -121,7 +134,9 @@ fn codex_keys_separate_workspace_members_but_survive_a_users_email_change() {
     seed_v3(&store, &first, EARLY, LATE, 91);
     seed_v3(&store, &renamed, LATE, EARLY, 21);
     assert_eq!(store.migrate(tmp.path()).failed, 0);
-    for l in [&second_member, &other_workspace] { store.capture(l).unwrap(); }
+    for l in [&second_member, &other_workspace] {
+        store.capture(l).unwrap();
+    }
     let saved = store.get(Provider::Codex, first.key.as_ref().unwrap()).unwrap();
     assert_eq!(saved.files, renamed.files);
     assert_eq!(saved.windows[0]["utilization"], 91);
@@ -135,7 +150,8 @@ fn claude_uses_the_user_and_organization_uuid_even_when_display_emails_match() {
     let user = "c85c3037-e6fe-4230-81aa-00000000000a";
     let org = "83ea9e5b-0118-4274-8ef4-00000000000b";
     let make = |user: &str, org: &str, token: &str| {
-        let profile = json!({"emailAddress":"same@example.invalid","accountUuid":user,"organizationUuid":org});
+        let profile =
+            json!({"emailAddress":"same@example.invalid","accountUuid":user,"organizationUuid":org});
         let raw = json!({"claudeAiOauth":{"accessToken":token}});
         let files = BTreeMap::from([(".credentials.json".into(), raw.to_string())]);
         let mut login = parse_login(Provider::Claude, Path::new("fixture"), &files, Some(&profile)).unwrap();
@@ -149,10 +165,14 @@ fn claude_uses_the_user_and_organization_uuid_even_when_display_emails_match() {
     assert_eq!(store.migrate(tmp.path()).failed, 0);
     let other_org = make(user, "another-org", "token");
     let other_user = make("another-user", org, "token");
-    for login in [other_org, other_user] { store.capture(&login).unwrap(); }
+    for login in [other_org, other_user] {
+        store.capture(&login).unwrap();
+    }
     let rows = store.list(Provider::Claude).unwrap();
     assert_eq!(rows.len(), 3);
-    let saved = store.get(Provider::Claude, current.key.as_ref().unwrap()).unwrap();
+    let saved = store
+        .get(Provider::Claude, current.key.as_ref().unwrap())
+        .unwrap();
     assert_eq!(saved.files, current.files);
     assert_eq!(saved.windows[0]["utilization"], 42);
 }
@@ -164,24 +184,41 @@ fn expired_without_refresh_preserves_a_usable_agy_login_and_the_freshest_history
         "access_token":"expired", "expiry":"2000-01-01T00:00:00Z", "email":"person@example.invalid",
         "id_token":jwt(json!({"iss":"https://accounts.google.com","sub":"one-person"}))
     });
-    let expired = parse_login(Provider::Agy, Path::new("fixture"),
-        &BTreeMap::from([(WINCRED.into(), URL_SAFE_NO_PAD.encode(expired_blob.to_string()))]), None).unwrap();
+    let expired = parse_login(
+        Provider::Agy,
+        Path::new("fixture"),
+        &BTreeMap::from([(WINCRED.into(), URL_SAFE_NO_PAD.encode(expired_blob.to_string()))]),
+        None,
+    )
+    .unwrap();
     assert!(expired.agy_expired_without_refresh);
     assert_eq!(usable.key, expired.key);
 
     for usable_at_destination in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::new(tmp.path());
-        let (destination, alias) = if usable_at_destination { (&usable, &expired) } else { (&expired, &usable) };
+        let (destination, alias) = if usable_at_destination {
+            (&usable, &expired)
+        } else {
+            (&expired, &usable)
+        };
         store.capture(destination).unwrap();
-        let (saved_at, percent) = if usable_at_destination { (EARLY, 10) } else { (LATE, 92) };
+        let (saved_at, percent) = if usable_at_destination {
+            (EARLY, 10)
+        } else {
+            (LATE, 92)
+        };
         let key = destination.key.as_deref().unwrap();
         let mut row = store.get(Provider::Agy, key).unwrap();
         row.saved_at = saved_at.into();
         row.checked_at = Some(saved_at.into());
         row.windows = vec![json!({"id":"week","utilization":percent})];
         store.put(Provider::Agy, &row).unwrap();
-        let (other_at, other_value) = if usable_at_destination { (LATE, 92) } else { (EARLY, 10) };
+        let (other_at, other_value) = if usable_at_destination {
+            (LATE, 92)
+        } else {
+            (EARLY, 10)
+        };
         seed_v3(&store, alias, other_at, other_at, other_value);
         assert_eq!(store.migrate(tmp.path()).failed, 0);
         assert!(!store.capture(&expired).unwrap());
@@ -201,8 +238,13 @@ fn access_token_only_codex_workspace_survives_legacy_key_migration() {
     let make = |scope| {
         let access = jwt(json!({"https://api.openai.com/auth":{"chatgpt_account_id":scope}}));
         let auth = json!({"tokens":{"access_token":access,"id_token":jwt(json!({"email":"shared@example.invalid"}))}});
-        parse_login(Provider::Codex, Path::new("fixture"),
-            &BTreeMap::from([("auth.json".into(), auth.to_string())]), None).unwrap()
+        parse_login(
+            Provider::Codex,
+            Path::new("fixture"),
+            &BTreeMap::from([("auth.json".into(), auth.to_string())]),
+            None,
+        )
+        .unwrap()
     };
     let first = make("workspace-a");
     let second = make("workspace-b");
@@ -211,19 +253,41 @@ fn access_token_only_codex_workspace_survives_legacy_key_migration() {
     seed_v3(&store, &first, EARLY, LATE, 64);
     assert_eq!(store.migrate(tmp.path()).failed, 0);
     store.capture(&second).unwrap();
-    assert_eq!(store.get(Provider::Codex, "workspace-a:shared@example.invalid").unwrap().windows[0]["utilization"], 64);
-    assert_eq!(store.get(Provider::Codex, "workspace-b:shared@example.invalid").unwrap().files, second.files);
+    assert_eq!(
+        store
+            .get(Provider::Codex, "workspace-a:shared@example.invalid")
+            .unwrap()
+            .windows[0]["utilization"],
+        64
+    );
+    assert_eq!(
+        store
+            .get(Provider::Codex, "workspace-b:shared@example.invalid")
+            .unwrap()
+            .files,
+        second.files
+    );
     assert_eq!(store.list(Provider::Codex).unwrap().len(), 2);
 }
 
 fn local_config(data: PathBuf) -> Config {
     Config {
-        claude: vec![], default_claude_home: None, codex: vec![], agy: vec![],
-        custom_homes: Default::default(), allow_agy_cli: false,
-        live_usage: false, data, agy_target: "unused-fixture".into(),
-        agy_running: || Ok(false), cloud_code_hosts: vec![], agy_cli: None,
-        clock: std::sync::Arc::new(crate::clock::SystemClock), userinfo_url: None,
-        auto_discover: false, login_settle_ms: 0,
+        claude: vec![],
+        default_claude_home: None,
+        codex: vec![],
+        agy: vec![],
+        custom_homes: Default::default(),
+        allow_agy_cli: false,
+        live_usage: false,
+        data,
+        agy_target: "unused-fixture".into(),
+        agy_running: || Ok(false),
+        cloud_code_hosts: vec![],
+        agy_cli: None,
+        clock: std::sync::Arc::new(crate::clock::SystemClock),
+        userinfo_url: None,
+        auto_discover: false,
+        login_settle_ms: 0,
     }
 }
 
@@ -248,10 +312,22 @@ fn live_rollback_restores_applied_profile_while_untouched_credentials_are_locked
     fs::write(&profile, b"new profile").unwrap();
     fs::write(&credentials, b"CLI update").unwrap();
     let changes = [
-        Change::File { path: profile.clone(), before: Some(URL_SAFE_NO_PAD.encode("old profile")), after: sha_bytes(b"new profile") },
-        Change::File { path: credentials.clone(), before: Some(URL_SAFE_NO_PAD.encode("old login")), after: sha_bytes(b"unused login") },
+        Change::File {
+            path: profile.clone(),
+            before: Some(URL_SAFE_NO_PAD.encode("old profile")),
+            after: sha_bytes(b"new profile"),
+        },
+        Change::File {
+            path: credentials.clone(),
+            before: Some(URL_SAFE_NO_PAD.encode("old login")),
+            after: sha_bytes(b"unused login"),
+        },
     ];
-    let locked = fs::OpenOptions::new().read(true).share_mode(0).open(&credentials).unwrap();
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&credentials)
+        .unwrap();
     rollback(&changes, 1, &local_config(dir.path().join("data"))).unwrap();
     assert_eq!(fs::read(profile).unwrap(), b"old profile");
     drop(locked);

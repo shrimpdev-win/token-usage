@@ -7,7 +7,7 @@ export function createUndoWindow() {
   function clear() {
     if (current) clearTimeout(current.timer);
     current = null;
-    listeners.forEach(listener => listener());
+    listeners.forEach((listener) => listener());
   }
   function flush(): Promise<boolean> {
     if (!current) return committing ?? Promise.resolve(true);
@@ -17,13 +17,17 @@ export function createUndoWindow() {
     // A quit arriving after the timer fires must wait for the same native write.
     const result = (async () => (await finish()) !== false)().catch(() => false);
     committing = result;
-    void result.then(() => { if (committing === result) committing = null; });
+    void result.then(() => {
+      if (committing === result) committing = null;
+    });
     return result;
   }
   return {
     subscribe(listener: () => void) {
       listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      return () => {
+        listeners.delete(listener);
+      };
     },
     active: () => current !== null,
     start(cancel: () => void, finish?: Finish) {
@@ -33,7 +37,7 @@ export function createUndoWindow() {
         finish,
         timer: setTimeout(flush, 5000),
       };
-      listeners.forEach(listener => listener());
+      listeners.forEach((listener) => listener());
     },
     undo() {
       const cancel = current?.cancel;

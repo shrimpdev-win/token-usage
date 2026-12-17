@@ -23,10 +23,18 @@ jobs:
       # Toolchain pinned by rust-toolchain.toml.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
       - run: npm ci
+      - run: npm run format:check
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - run: cargo fmt --manifest-path installer/Cargo.toml -- --check
+      - run: cargo test --locked --manifest-path installer/Cargo.toml
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run test:ui
       - run: npm run build:ui
+      - name: Check flyout layout, keyboard and picker behavior in Edge
+        run: npm run test:layout -- .cache/shots/ci-layout 360x408 dist
+        env:
+          FLYOUT_METRICS_ONLY: "1"
       - name: npm audit (all dependencies)
         run: npm audit --audit-level=high
       - name: Clippy (warnings are errors)

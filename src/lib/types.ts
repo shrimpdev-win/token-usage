@@ -36,6 +36,8 @@ export interface ProviderAccount {
 /** Saved login snapshot. Credentials stay in the native process. */
 export interface SavedAccount {
   alias?: string | null;
+  /** Failure of the most recent explicit lookup of this saved login. */
+  checkError?: "expired" | "rate_limited" | "failed" | null;
   id: string;
   email: string | null;
   plan: string | null;

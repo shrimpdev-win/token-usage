@@ -5,7 +5,8 @@ import { applyLocale } from "./i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Icons, RadioDot, Switch, trapDialogTab } from "@/components/controls";
-import { Dashboard, effectiveNow, footerText, nextAnnouncementState, refreshResult } from "@/components/dashboard";
+import { Dashboard, effectiveNow, nextAnnouncementState } from "@/components/dashboard";
+import { footerText, refreshResult } from "./refresh";
 import { Home } from "@/components/home";
 import { BellIcon, focusDisposition, Notifications, shouldRestoreFocus } from "@/components/notifications";
 import { isSwitchLookupFailed, ProviderPage, SwitchResult } from "@/components/provider-page";
@@ -75,10 +76,20 @@ const prov = (over: Partial<ProviderStatus> = {}): ProviderStatus => ({
 });
 
 const statusData = (providers: ProviderStatus[], over: Partial<StatusData> = {}): StatusData => ({
-  locale: "ko", appVersion: "0.2.0",
+  locale: "ko",
+  appVersion: "0.2.0",
   revision: 1,
   generatedAt: new Date(NOW).toISOString(),
-  settings: { intervalSecs: 300, resetAlerts: false, overlayOpacity: 100, notifications: true, readoutMode: "taskbar", language: "system", autostart: false, accountSaving: false },
+  settings: {
+    intervalSecs: 300,
+    resetAlerts: false,
+    overlayOpacity: 100,
+    notifications: true,
+    readoutMode: "taskbar",
+    language: "system",
+    autostart: false,
+    accountSaving: false,
+  },
   widget: { code: "shown", message: "" },
   notificationError: null,
   notices: [],
@@ -91,8 +102,13 @@ const makeActions = (over: Partial<AppActions> = {}): AppActions => ({
   error: () => null,
   dismiss: vi.fn(),
   refresh: vi.fn(),
-  checkSavedAccounts: vi.fn(), discardRecovery: vi.fn(), setAccountAlias: vi.fn(), setProviderOptions: vi.fn(),
-  addCustomHome: vi.fn(), removeCustomHome: vi.fn(), openLoginTerminal: vi.fn(),
+  checkSavedAccounts: vi.fn(),
+  discardRecovery: vi.fn(),
+  setAccountAlias: vi.fn(),
+  setProviderOptions: vi.fn(),
+  addCustomHome: vi.fn(),
+  removeCustomHome: vi.fn(),
+  openLoginTerminal: vi.fn(),
   switchTo: vi.fn(),
   remove: vi.fn(),
   recover: vi.fn(),
@@ -113,7 +129,9 @@ const makeSettingsActions = (over: Partial<SettingsActions> = {}): SettingsActio
   setNotifications: vi.fn(),
   testNotification: vi.fn(),
   setReadoutMode: vi.fn(),
-  setResetAlerts: vi.fn(), setOverlayOpacity: vi.fn(), resetOverlayPosition: vi.fn(),
+  setResetAlerts: vi.fn(),
+  setOverlayOpacity: vi.fn(),
+  resetOverlayPosition: vi.fn(),
   setLanguage: vi.fn(),
   setSaving: vi.fn(),
   ...over,
@@ -124,7 +142,9 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("controls, CSS, and index.html", () => {
   it("keeps Switch checked thumb root-font-size-safe and RadioDot center visible", () => {
-    const swOn = renderToStaticMarkup(<Switch id="s1" describedBy="h1" checked label="토글" onChange={() => {}} />);
+    const swOn = renderToStaticMarkup(
+      <Switch id="s1" describedBy="h1" checked label="토글" onChange={() => {}} />,
+    );
     expect(swOn).toContain("switch-track");
     expect(swOn).toContain("min-h-8");
     expect(swOn).toContain("switch-thumb");
@@ -150,7 +170,8 @@ describe("controls, CSS, and index.html", () => {
         expect(selector).toContain('[tabindex]:not([tabindex="-1"])');
         return elements;
       },
-      contains: (node: Element | null) => node === (dialog as unknown as Element) || elements.includes(node as unknown as HTMLElement),
+      contains: (node: Element | null) =>
+        node === (dialog as unknown as Element) || elements.includes(node as unknown as HTMLElement),
     } as unknown as HTMLElement;
 
     expect(trapDialogTab(dialog, true, link)).toBe(cancel);
@@ -165,7 +186,9 @@ describe("controls, CSS, and index.html", () => {
   });
 
   it("cleans dead CSS, restores forced-colors select, and aligns index theme-color", () => {
-    const css = readFileSync(resolve("src/styles.css"), "utf8");
+    const css = ["tokens", "controls", "provider", "shell", "select", "accessibility"]
+      .map((name) => readFileSync(resolve("src/styles/" + name + ".css"), "utf8"))
+      .join("\n");
     expect(css).not.toContain(".scrollbar-thin");
     expect(css).not.toContain("pulse-dot");
     expect(css).not.toContain(".live-dot");
@@ -173,12 +196,15 @@ describe("controls, CSS, and index.html", () => {
     expect(css).not.toContain("--color-info-bg");
     expect(css).not.toContain("--radius-flyout");
     expect(css).toContain(".bar-fill.stale");
-    expect(css).toMatch(/@media \(forced-colors: active\)[\s\S]*select\s*\{[\s\S]*appearance:\s*auto;[\s\S]*background-image:\s*none;[\s\S]*padding-right:\s*8px !important;/);
+    expect(css).toMatch(
+      /@media \(forced-colors: active\)[\s\S]*select\s*\{[\s\S]*appearance:\s*auto;[\s\S]*background-image:\s*none;[\s\S]*padding-right:\s*8px !important;/,
+    );
 
     const html = readFileSync(resolve("index.html"), "utf8");
-    expect(html).toContain('content="#202020"');
-    expect(html).toContain('content="#f3f3f3"');
-    expect(html).not.toContain("#0b0d12");
+    const colors = css.match(/--color-bg: light-dark\((#[\da-f]+), (#[\da-f]+)\)/);
+    expect(colors).toBeTruthy();
+    expect(html).toContain(`content="${colors![1]}" media="(prefers-color-scheme: light)"`);
+    expect(html).toContain(`content="${colors![2]}" media="(prefers-color-scheme: dark)"`);
   });
 });
 
@@ -214,7 +240,13 @@ describe("provider-page fixes", () => {
         status={prov({
           pinnedHome: "c:\\users\\me\\.codex",
           homes: [
-            { id: "C:\\Users\\Me\\.codex", path: "C:\\Users\\Me\\.codex", masked: "~\\.codex", pinned: true, active: true },
+            {
+              id: "C:\\Users\\Me\\.codex",
+              path: "C:\\Users\\Me\\.codex",
+              masked: "~\\.codex",
+              pinned: true,
+              active: true,
+            },
             { id: "D:\\alt\\.codex", path: "D:\\alt\\.codex", masked: "D:\\alt", pinned: false, active: false },
           ],
         })}
@@ -232,7 +264,13 @@ describe("provider-page fixes", () => {
         status={prov({
           pinnedHome: "C:\\Users\\Me\\.codex",
           homes: [
-            { id: "C:\\Users\\Me\\.codex", path: "C:\\Users\\Me\\.codex", masked: "~\\.codex", pinned: false, active: true },
+            {
+              id: "C:\\Users\\Me\\.codex",
+              path: "C:\\Users\\Me\\.codex",
+              masked: "~\\.codex",
+              pinned: false,
+              active: true,
+            },
             { id: "D:\\alt\\.codex", path: "D:\\alt\\.codex", masked: "D:\\alt", pinned: false, active: false },
           ],
         })}
@@ -249,28 +287,55 @@ describe("provider-page fixes", () => {
       <ProviderPage
         status={prov({
           pinnedHome: "Z:\\missing\\.codex",
-          homes: [{ id: "C:\\Users\\Me\\.codex", path: "C:\\Users\\Me\\.codex", masked: "~\\.codex", pinned: false, active: true }],
+          homes: [
+            {
+              id: "C:\\Users\\Me\\.codex",
+              path: "C:\\Users\\Me\\.codex",
+              masked: "~\\.codex",
+              pinned: false,
+              active: true,
+            },
+          ],
         })}
         now={NOW}
         saving={false}
         actions={makeActions()}
       />,
     );
-    expect(disconnected).toContain('<option value="Z:\\missing\\.codex" selected="">고정 폴더 연결 끊김</option>');
+    expect(disconnected).toContain(
+      '<option value="Z:\\missing\\.codex" selected="">고정 폴더 연결 끊김</option>',
+    );
   });
 
   it("excludes partial cli_unavailable with live windows from SwitchResult lookupFailed", () => {
     const cliErr = { code: "cli_unavailable", message: "agy 없음", retryable: false, retryAfter: null };
     expect(isSwitchLookupFailed(prov({ error: cliErr, windows: [win("3p-5h", 20)] }))).toBe(false);
     expect(isSwitchLookupFailed(prov({ error: cliErr, windows: [] }))).toBe(true);
-    expect(isSwitchLookupFailed(prov({ error: cliErr, windows: [win("3p-5h", 20)], fetchState: "backoff" }))).toBe(true);
-    expect(isSwitchLookupFailed(prov({ error: { code: "disabled", message: "비활성", retryable: false, retryAfter: null }, windows: [] }))).toBe(true);
+    expect(
+      isSwitchLookupFailed(prov({ error: cliErr, windows: [win("3p-5h", 20)], fetchState: "backoff" })),
+    ).toBe(true);
+    expect(
+      isSwitchLookupFailed(
+        prov({
+          error: { code: "disabled", message: "비활성", retryable: false, retryAfter: null },
+          windows: [],
+        }),
+      ),
+    ).toBe(true);
     expect(isSwitchLookupFailed(prov({ error: null, fetchState: "idle" }))).toBe(false);
   });
 
   it("keeps role=listitem on direct children of role=list when switching is unavailable", () => {
-    const a1 = acct("refresh:0123456789abcdef", { email: "u@x.com", maskedId: "m1", savedAt: "2026-10-01T00:00:00Z" });
-    const a2 = acct("refresh:fedcba9876543210", { email: "u@x.com", maskedId: "m2", savedAt: "2026-10-02T00:00:00Z" });
+    const a1 = acct("refresh:0123456789abcdef", {
+      email: "u@x.com",
+      maskedId: "m1",
+      savedAt: "2026-10-01T00:00:00Z",
+    });
+    const a2 = acct("refresh:fedcba9876543210", {
+      email: "u@x.com",
+      maskedId: "m2",
+      savedAt: "2026-10-02T00:00:00Z",
+    });
     const html = renderToStaticMarkup(
       <ProviderPage
         status={prov({
@@ -288,8 +353,8 @@ describe("provider-page fixes", () => {
     expect(html).not.toContain('role="radio"');
     // Direct children: 1 individual account + 1 collapsed group => 2 listitems.
     expect(html.match(/role="listitem"/g)).toHaveLength(2);
-    expect(html).toContain('<div role="listitem" class="relative flex');
-    expect(html).toContain('<div role="listitem" class="border-t border-border first:border-t-0">');
+    expect(html).toContain('<div role="listitem" class="account-row"');
+    expect(html).toContain('<div role="listitem"><button class="previous-toggle"');
   });
 
   it("formats stale account detail with lastSuccessAt fallback and no trailing space, and avoids leading space when authError is null", () => {
@@ -374,7 +439,12 @@ describe("notifications fixes", () => {
 
   it("uses WCAG 24px (h-8 / min-h-8) targets for notification buttons", () => {
     const html = renderToStaticMarkup(
-      <Notifications issues={[issue("notice:1")]} actions={makeActions()} onDismiss={() => {}} onClearAll={() => {}} />,
+      <Notifications
+        issues={[issue("notice:1")]}
+        actions={makeActions()}
+        onDismiss={() => {}}
+        onClearAll={() => {}}
+      />,
     );
     expect(html).not.toContain("min-h-7");
     expect(html).not.toContain("h-7 w-7");
@@ -385,12 +455,27 @@ describe("notifications fixes", () => {
 
 describe("settings-panel fixes", () => {
   it("resets flash sequence on repeated finishes and skips failed commands", () => {
-    const first = nextFinishedState("testNotification", () => false, () => null, null);
+    const first = nextFinishedState(
+      "testNotification",
+      () => false,
+      () => null,
+      null,
+    );
     expect(first).toEqual({ key: "testNotification", seq: 1 });
-    const second = nextFinishedState("testNotification", () => false, () => null, first);
+    const second = nextFinishedState(
+      "testNotification",
+      () => false,
+      () => null,
+      first,
+    );
     expect(second).toEqual({ key: "testNotification", seq: 2 });
 
-    const failed = nextFinishedState("testNotification", () => false, (k) => (k === "testNotification" ? "실패" : null), second);
+    const failed = nextFinishedState(
+      "testNotification",
+      () => false,
+      (k) => (k === "testNotification" ? "실패" : null),
+      second,
+    );
     expect(failed).toBeNull();
   });
 
@@ -415,15 +500,24 @@ describe("settings-panel fixes", () => {
     // All remaining switches have id + aria-describedby + aria-label
     const switches = html.match(/<button[^>]*role="switch"[^>]*>/g) ?? [];
     expect(switches).toHaveLength(5);
-    expect(html).toMatch(/<div id="readout-mode" role="radiogroup" aria-labelledby="readout-mode-label" aria-describedby="readout-status"/);
+    expect(html).toMatch(
+      /<div id="readout-mode" role="radiogroup" aria-labelledby="readout-mode-label" aria-describedby="readout-status"/,
+    );
     for (const sw of switches) {
       expect(sw).toMatch(/\bid="/);
       expect(sw).toMatch(/\baria-describedby="/);
       expect(sw).toMatch(/\baria-label="/);
     }
     expect(WIDGET_PROBLEMS.has("unsupported")).toBe(true);
-    expect(collectIssues({ data: statusData([], { widget: { code: "unsupported", message: "미지원" } }), failures: [], dismissedAlerts: {}, hidden: {}, now: NOW }))
-      .toEqual([expect.objectContaining({ id: "app:widget" })]);
+    expect(
+      collectIssues({
+        data: statusData([], { widget: { code: "unsupported", message: "미지원" } }),
+        failures: [],
+        dismissedAlerts: {},
+        hidden: {},
+        now: NOW,
+      }),
+    ).toEqual([expect.objectContaining({ id: "app:widget" })]);
 
     const dupTestErr = renderToStaticMarkup(
       <SettingsPanel
@@ -446,8 +540,24 @@ describe("dashboard, tab-bar, usage-row, and home fixes", () => {
     expect(effectiveNow(snapMs + 5_000, snap)).toBe(snapMs + 5_000);
     expect(effectiveNow(12345, "invalid")).toBe(12345);
 
-    const crit: Issue = { id: "a", severity: "critical", title: "긴급 A", message: "", dismissable: true, signature: "a", at: NOW };
-    const info: Issue = { id: "i", severity: "info", title: "정보 I", message: "", dismissable: true, signature: "i", at: NOW };
+    const crit: Issue = {
+      id: "a",
+      severity: "critical",
+      title: "긴급 A",
+      message: "",
+      dismissable: true,
+      signature: "a",
+      at: NOW,
+    };
+    const info: Issue = {
+      id: "i",
+      severity: "info",
+      title: "정보 I",
+      message: "",
+      dismissable: true,
+      signature: "i",
+      at: NOW,
+    };
     const s1 = nextAnnouncementState([crit], "", "");
     expect(s1.announcement).toBe("새 알림: 긴급 A");
     // Info issue appearing/disappearing does not wipe the live announcement.
@@ -464,7 +574,9 @@ describe("dashboard, tab-bar, usage-row, and home fixes", () => {
   });
 
   it("renders Dashboard connectionError banner with a type=button reconnect control", () => {
-    const html = renderToStaticMarkup(<Dashboard initial={statusData([prov()])} connectionError="연결 끊김" reconnect={() => {}} />);
+    const html = renderToStaticMarkup(
+      <Dashboard initial={statusData([prov()])} connectionError="연결 끊김" reconnect={() => {}} />,
+    );
     expect(html).toContain('role="alert"');
     expect(html).toContain("연결 끊김");
     expect(html).toContain('type="button"');
@@ -493,14 +605,23 @@ describe("dashboard, tab-bar, usage-row, and home fixes", () => {
   });
 
   it("applies stale hatched fill class and expired row label title in UsageRow", () => {
-    const staleHtml = renderToStaticMarkup(<UsageRow w={win("5h", 40, { freshness: "stale" })} provider="claude" now={NOW} meter />);
+    const staleHtml = renderToStaticMarkup(
+      <UsageRow w={win("5h", 40, { freshness: "stale" })} provider="claude" now={NOW} meter />,
+    );
     expect(staleHtml).toContain('class="fill bar-fill stale"');
 
-    const freshHtml = renderToStaticMarkup(<UsageRow w={win("5h", 40, { freshness: "fresh" })} provider="claude" now={NOW} meter />);
+    const freshHtml = renderToStaticMarkup(
+      <UsageRow w={win("5h", 40, { freshness: "fresh" })} provider="claude" now={NOW} meter />,
+    );
     expect(freshHtml).toContain('class="fill bar-fill good"');
 
     const expiredHtml = renderToStaticMarkup(
-      <UsageRow w={win("5h", 40, { label: "매우 긴 한도 이름", freshness: "expired" })} provider="claude" now={NOW} meter />,
+      <UsageRow
+        w={win("5h", 40, { label: "매우 긴 한도 이름", freshness: "expired" })}
+        provider="claude"
+        now={NOW}
+        meter
+      />,
     );
     expect(expiredHtml).toContain('title="매우 긴 한도 이름"');
   });
@@ -519,7 +640,15 @@ describe("contract, storage, alerts, and format fixes", () => {
         accounts: [
           acct("b", {
             windows: [
-              { id: "5h", label: "5시간", utilization: 50, resetsAt: null, windowMinutes: 300, source: null, freshness: null } as unknown as UsageWindow,
+              {
+                id: "5h",
+                label: "5시간",
+                utilization: 50,
+                resetsAt: null,
+                windowMinutes: 300,
+                source: null,
+                freshness: null,
+              } as unknown as UsageWindow,
             ],
           }),
         ],
@@ -527,7 +656,10 @@ describe("contract, storage, alerts, and format fixes", () => {
     ]);
     const decoded = decodeStatus(base);
     expect(decoded).not.toBeNull();
-    expect(decoded?.providers[0]?.accounts[0]?.windows[0]).toMatchObject({ source: "local", freshness: "stale" });
+    expect(decoded?.providers[0]?.accounts[0]?.windows[0]).toMatchObject({
+      source: "local",
+      freshness: "stale",
+    });
   });
 
   it("skips unknown providers in migrateDismissed so plaintext legacy storage is still deleted", async () => {
@@ -592,9 +724,18 @@ describe("contract, storage, alerts, and format fixes", () => {
     expect(ago(6.5 * 86_400_000 - 1)).toBe("6일 전");
     expect(ago(6.5 * 86_400_000)).not.toContain("7일 전");
 
-    expect(fmtReset(new Date(NOW + 2 * 3_600_000).toISOString(), NOW)).toEqual({ kind: "future", text: "리셋까지 2시간" });
-    expect(fmtReset(new Date(NOW + 48 * 3_600_000).toISOString(), NOW)).toEqual({ kind: "future", text: "리셋까지 2일" });
-    expect(fmtReset(new Date(NOW + (2 * 86_400_000 + 3 * 3_600_000)).toISOString(), NOW)).toEqual({ kind: "future", text: "리셋까지 2일 3시간" });
+    expect(fmtReset(new Date(NOW + 2 * 3_600_000).toISOString(), NOW)).toEqual({
+      kind: "future",
+      text: "리셋까지 2시간",
+    });
+    expect(fmtReset(new Date(NOW + 48 * 3_600_000).toISOString(), NOW)).toEqual({
+      kind: "future",
+      text: "리셋까지 2일",
+    });
+    expect(fmtReset(new Date(NOW + (2 * 86_400_000 + 3 * 3_600_000)).toISOString(), NOW)).toEqual({
+      kind: "future",
+      text: "리셋까지 2일 3시간",
+    });
     expect(fmtResetFull(new Date(NOW + 2 * 3_600_000).toISOString(), NOW)).toContain("(2시간 후)");
   });
 });
@@ -663,19 +804,26 @@ describe("UI/UX polish regression tests", () => {
         onSelect={() => {}}
       />,
     );
-    expect(mixed).toMatch(/class="rail-btn util"><svg[\s\S]*?<span aria-hidden="true" class="rail-badge tab-badge num">1<\/span>/);
+    expect(mixed).toMatch(
+      /class="rail-btn util"><svg[\s\S]*?<span aria-hidden="true" class="rail-badge tab-badge num">1<\/span>/,
+    );
     expect(mixed).not.toContain("tab-info-dot");
     expect(mixed).toMatch(/id="tab-provider-codex"[^>]*aria-selected="true"[^>]*class="rail-btn brand-codex/);
 
     const manyCritical = renderToStaticMarkup(
       <TabBar
         providers={[prov()]}
-        issues={[mkIssue("x0", "critical"), ...Array.from({ length: 9 }, (_, i) => mkIssue(`c${i}`, "caution"))]}
+        issues={[
+          mkIssue("x0", "critical"),
+          ...Array.from({ length: 9 }, (_, i) => mkIssue(`c${i}`, "caution")),
+        ]}
         active={{ name: "alerts" }}
         onSelect={() => {}}
       />,
     );
-    expect(manyCritical).toMatch(/class="rail-btn util crit"><svg[\s\S]*?class="rail-badge tab-badge num">9\+<\/span>/);
+    expect(manyCritical).toMatch(
+      /class="rail-btn util crit"><svg[\s\S]*?class="rail-badge tab-badge num">9\+<\/span>/,
+    );
     expect(manyCritical).toContain('fill="currentColor"');
 
     const bell = renderToStaticMarkup(<BellIcon />);
@@ -686,11 +834,15 @@ describe("UI/UX polish regression tests", () => {
 
   it("renders fresh urgency markers, reset label formatting, and non-faded stale bars in UsageRow", () => {
     const seriousHtml = renderToStaticMarkup(<UsageRow w={win("5h", 80)} provider="claude" now={NOW} meter />);
-    expect(seriousHtml).toContain('<span aria-hidden="true">▲ </span>20%</span><span class="quota-unit">남음</span>');
+    expect(seriousHtml).toContain(
+      '<span aria-hidden="true">▲ </span>20%</span><span class="quota-unit">남음</span>',
+    );
     expect(seriousHtml).toContain("text-serious");
 
     const criticalHtml = renderToStaticMarkup(<UsageRow w={win("5h", 95)} provider="claude" now={NOW} meter />);
-    expect(criticalHtml).toContain('<span aria-hidden="true">■ </span>5%</span><span class="quota-unit">남음</span>');
+    expect(criticalHtml).toContain(
+      '<span aria-hidden="true">■ </span>5%</span><span class="quota-unit">남음</span>',
+    );
     expect(criticalHtml).toContain("text-critical");
 
     const normalHtml = renderToStaticMarkup(<UsageRow w={win("5h", 50)} provider="claude" now={NOW} meter />);
@@ -698,7 +850,9 @@ describe("UI/UX polish regression tests", () => {
     expect(normalHtml).not.toContain("▲");
     expect(normalHtml).not.toContain("■");
 
-    const staleLow = renderToStaticMarkup(<UsageRow w={win("5h", 96, { freshness: "stale" })} provider="claude" now={NOW} meter />);
+    const staleLow = renderToStaticMarkup(
+      <UsageRow w={win("5h", 96, { freshness: "stale" })} provider="claude" now={NOW} meter />,
+    );
     expect(staleLow).toContain('class="fill bar-fill stale"');
     expect(staleLow).not.toContain("opacity-45");
     expect(staleLow).not.toContain("■");
@@ -707,18 +861,24 @@ describe("UI/UX polish regression tests", () => {
 
     const resetIso = new Date(NOW + 2 * 3_600_000).toISOString();
     const expectedClock = resetClock(resetIso, NOW);
-    const withReset = renderToStaticMarkup(<UsageRow w={win("5h", 40, { resetsAt: resetIso })} provider="claude" now={NOW} meter />);
+    const withReset = renderToStaticMarkup(
+      <UsageRow w={win("5h", 40, { resetsAt: resetIso })} provider="claude" now={NOW} meter />,
+    );
     expect(withReset).toContain(`리셋 ${expectedClock} (2시간 후)`);
-    expect(renderToStaticMarkup(<UsageRow w={win("5h", 40, { resetsAt: resetIso })} provider="claude" now={NOW} />)).toContain(`${expectedClock} 리셋`);
+    expect(
+      renderToStaticMarkup(<UsageRow w={win("5h", 40, { resetsAt: resetIso })} provider="claude" now={NOW} />),
+    ).toContain(`${expectedClock} 리셋`);
 
-    const badReset = renderToStaticMarkup(<UsageRow w={win("5h", 40, { resetsAt: "not-a-date" })} provider="claude" now={NOW} meter />);
+    const badReset = renderToStaticMarkup(
+      <UsageRow w={win("5h", 40, { resetsAt: "not-a-date" })} provider="claude" now={NOW} meter />,
+    );
     expect(badReset).toContain(">시간 확인 불가</span>");
     expect(badReset).not.toContain("시간 확인 불가 리셋");
     expect(badReset).toContain("usage-detail");
 
-    const css = readFileSync(resolve("src/styles.css"), "utf8");
-    expect(css).toMatch(/@media \(max-width: 360px\) \{[\s\S]*--rail-w: 42px;[\s\S]*\.service-strip \{/);
-    expect(css).toMatch(/@media \(max-width: 320px\) \{[\s\S]*\.setting-row \{/);
+    const css = readFileSync(resolve("src/styles/provider.css"), "utf8");
+    expect(css).toMatch(/@media \(max-width: 360px\) \{[\s\S]*\.service-strip \{/);
+    expect(css).toMatch(/\.bar-fill\.stale \{\s*background: var\(--color-ink-3\);\s*\}/);
   });
 
   it("renders service strips with actionable subcopy and stepped first-run onboarding in Home", () => {
@@ -742,9 +902,21 @@ describe("UI/UX polish regression tests", () => {
 
     const restorable = renderToStaticMarkup(
       <Home
-        data={statusData([prov({ authenticated: false, authState: "missing", windows: [], accounts: [acct("saved")] })], {
-          settings: { intervalSecs: 300, resetAlerts: false, overlayOpacity: 100, notifications: true, readoutMode: "taskbar", language: "system", autostart: false, accountSaving: true },
-        })}
+        data={statusData(
+          [prov({ authenticated: false, authState: "missing", windows: [], accounts: [acct("saved")] })],
+          {
+            settings: {
+              intervalSecs: 300,
+              resetAlerts: false,
+              overlayOpacity: 100,
+              notifications: true,
+              readoutMode: "taskbar",
+              language: "system",
+              autostart: false,
+              accountSaving: true,
+            },
+          },
+        )}
         now={NOW}
         actions={makeActions()}
       />,
@@ -799,7 +971,9 @@ describe("UI/UX polish regression tests", () => {
       <ProviderPage
         status={prov({
           home: "~\\.codex",
-          homes: [{ id: "h1", path: "C:\\Users\\Me\\.codex", masked: "~\\.codex", pinned: false, active: true }],
+          homes: [
+            { id: "h1", path: "C:\\Users\\Me\\.codex", masked: "~\\.codex", pinned: false, active: true },
+          ],
         })}
         now={NOW}
         saving={false}
@@ -831,7 +1005,9 @@ describe("UI/UX polish regression tests", () => {
       <ProviderPage
         status={prov({
           pinnedHome: "Z:\\gone\\.codex",
-          homes: [{ id: "h1", path: "C:\\Users\\Me\\.codex", masked: "~\\.codex", pinned: false, active: true }],
+          homes: [
+            { id: "h1", path: "C:\\Users\\Me\\.codex", masked: "~\\.codex", pinned: false, active: true },
+          ],
         })}
         now={NOW}
         saving={false}
@@ -842,7 +1018,9 @@ describe("UI/UX polish regression tests", () => {
   });
 
   it("renders concise 1-line setting descriptions and collapsible storage details in SettingsPanel", () => {
-    const offHtml = renderToStaticMarkup(<SettingsPanel data={statusData([])} actions={makeSettingsActions()} />);
+    const offHtml = renderToStaticMarkup(
+      <SettingsPanel data={statusData([])} actions={makeSettingsActions()} />,
+    );
     for (const copy of [
       "짧을수록 자주 조회합니다.",
       "20%·5% 이하로 남거나 소진되면 알립니다.",
@@ -859,7 +1037,16 @@ describe("UI/UX polish regression tests", () => {
     const onHtml = renderToStaticMarkup(
       <SettingsPanel
         data={statusData([], {
-          settings: { intervalSecs: 300, resetAlerts: false, overlayOpacity: 100, notifications: true, readoutMode: "taskbar", language: "system", autostart: false, accountSaving: true },
+          settings: {
+            intervalSecs: 300,
+            resetAlerts: false,
+            overlayOpacity: 100,
+            notifications: true,
+            readoutMode: "taskbar",
+            language: "system",
+            autostart: false,
+            accountSaving: true,
+          },
         })}
         actions={makeSettingsActions()}
       />,
@@ -880,7 +1067,12 @@ describe("UI/UX polish regression tests", () => {
     expect(mixedHtml.match(/>모두 닫기<\/button>/g)).toHaveLength(1);
 
     const infoOnlyHtml = renderToStaticMarkup(
-      <Notifications issues={[mkIssue("i1", "info")]} actions={makeActions()} onDismiss={() => {}} onClearAll={() => {}} />,
+      <Notifications
+        issues={[mkIssue("i1", "info")]}
+        actions={makeActions()}
+        onDismiss={() => {}}
+        onClearAll={() => {}}
+      />,
     );
     expect(infoOnlyHtml).toMatch(/>모두 닫기<\/button>[\s\S]*?<h2[^>]*>정보/);
 
@@ -892,7 +1084,12 @@ describe("UI/UX polish regression tests", () => {
       now: NOW,
     });
     const recoveryOnlyHtml = renderToStaticMarkup(
-      <Notifications issues={recoveryIssues} actions={makeActions()} onDismiss={() => {}} onClearAll={() => {}} />,
+      <Notifications
+        issues={recoveryIssues}
+        actions={makeActions()}
+        onDismiss={() => {}}
+        onClearAll={() => {}}
+      />,
     );
     expect(recoveryOnlyHtml).toContain("해결하면 사라집니다");
     expect(recoveryOnlyHtml).toContain("전환 전 로그인으로 복구");
@@ -912,7 +1109,14 @@ describe("UI/UX polish regression tests", () => {
     const loginIssues = collectIssues({
       data: statusData([
         prov({ provider: "codex", authenticated: false, authState: "missing", windows: [] }),
-        prov({ provider: "claude", label: "Claude Code", authenticated: false, authState: "unreadable", authError: "손상됨", windows: [] }),
+        prov({
+          provider: "claude",
+          label: "Claude Code",
+          authenticated: false,
+          authState: "unreadable",
+          authError: "손상됨",
+          windows: [],
+        }),
       ]),
       failures: [],
       dismissedAlerts: {},
@@ -946,12 +1150,15 @@ describe("first-run consent and the shared metric", () => {
     expect(first).toContain("비공식 API");
     expect(first).not.toContain("data-tab=");
     delete latest.settings.onboardingCompleted;
-    expect(renderToStaticMarkup(<Dashboard initial={latest}/>)).toContain('data-tab="home"');
+    expect(renderToStaticMarkup(<Dashboard initial={latest} />)).toContain('data-tab="home"');
   });
 
   it("uses the configured metric for the home chip and bar", () => {
     const latest = statusData([prov({ windows: [win("5h", 23)] })]);
-    for (const [mode, number, label] of [["remaining",77,"77% 남음"],["used",23,"사용 23%"]] as const) {
+    for (const [mode, number, label] of [
+      ["remaining", 77, "77% 남음"],
+      ["used", 23, "사용 23%"],
+    ] as const) {
       latest.settings.displayMetric = mode;
       const home = renderToStaticMarkup(<Home data={latest} now={NOW} actions={makeActions()} />);
       expect(home).toContain(label);
@@ -962,7 +1169,12 @@ describe("first-run consent and the shared metric", () => {
   it("opens a hidden service from an alert while keeping its home card and tab hidden", () => {
     const latest = statusData([prov(), prov({ provider: "claude", label: "Claude Code" })]);
     latest.settings.hiddenProviders = ["codex"];
-    const detail = renderToStaticMarkup(<Dashboard initial={latest} requestedRoute={{ name: "provider", provider: "codex", section: "accounts" }} />);
+    const detail = renderToStaticMarkup(
+      <Dashboard
+        initial={latest}
+        requestedRoute={{ name: "provider", provider: "codex", section: "accounts" }}
+      />,
+    );
     expect(detail).toContain('role="region" aria-label="Codex"');
     expect(detail).not.toContain('data-tab="provider:codex"');
     const home = renderToStaticMarkup(<Home data={latest} now={NOW} actions={makeActions()} />);
@@ -974,7 +1186,10 @@ describe("first-run consent and the shared metric", () => {
     latest.lastRefreshResult = { attempted: 0, skippedReason: "no_login" };
     expect(refreshResult(latest, null)).toEqual({ ok: false, text: "조회할 로그인 계정이 없습니다." });
     latest.lastRefreshResult.skippedReason = "read_error";
-    expect(refreshResult(latest, null)).toEqual({ ok: false, text: "로그인 정보를 읽지 못해 조회할 수 없습니다." });
+    expect(refreshResult(latest, null)).toEqual({
+      ok: false,
+      text: "로그인 정보를 읽지 못해 조회할 수 없습니다.",
+    });
     expect(footerText("12:34", "수동", false, false, null, true)).toBe("수동 조회 · 마지막 상태 12:34");
   });
 });

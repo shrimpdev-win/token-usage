@@ -45,7 +45,13 @@ pub fn protect_memory(plaintext: &[u8]) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; padded_len];
     buf[..4].copy_from_slice(&len.to_le_bytes());
     buf[4..4 + plaintext.len()].copy_from_slice(plaintext);
-    let ok = unsafe { CryptProtectMemory(buf.as_mut_ptr().cast(), padded_u32, CRYPTPROTECTMEMORY_SAME_PROCESS) };
+    let ok = unsafe {
+        CryptProtectMemory(
+            buf.as_mut_ptr().cast(),
+            padded_u32,
+            CRYPTPROTECTMEMORY_SAME_PROCESS,
+        )
+    };
     if ok != 0 {
         Some(buf)
     } else {
@@ -65,7 +71,8 @@ pub fn unprotect_memory(protected: &[u8]) -> Option<Vec<u8>> {
     }
     let len_u32 = u32::try_from(protected.len()).ok()?;
     let mut buf = protected.to_vec();
-    let ok = unsafe { CryptUnprotectMemory(buf.as_mut_ptr().cast(), len_u32, CRYPTPROTECTMEMORY_SAME_PROCESS) };
+    let ok =
+        unsafe { CryptUnprotectMemory(buf.as_mut_ptr().cast(), len_u32, CRYPTPROTECTMEMORY_SAME_PROCESS) };
     if ok == 0 {
         wipe_bytes(&mut buf);
         return None;
@@ -104,16 +111,21 @@ pub(crate) fn is_acl_unsupported(_err: &std::io::Error) -> bool {
 
 #[cfg(windows)]
 mod imp {
-    use super::{M, T};
     use super::ENTROPY;
+    use super::{M, T};
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{
         Foundation::{LocalFree, HLOCAL},
-        Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
+        Security::Cryptography::{
+            CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        },
     };
 
     fn blob(data: &[u8]) -> Result<CRYPT_INTEGER_BLOB, M> {
-        Ok(CRYPT_INTEGER_BLOB { cbData: u32::try_from(data.len()).map_err(|_| T::EncryptionTooLarge)?, pbData: data.as_ptr().cast_mut() })
+        Ok(CRYPT_INTEGER_BLOB {
+            cbData: u32::try_from(data.len()).map_err(|_| T::EncryptionTooLarge)?,
+            pbData: data.as_ptr().cast_mut(),
+        })
     }
     unsafe fn take(out: CRYPT_INTEGER_BLOB, wipe: bool) -> Vec<u8> {
         if out.pbData.is_null() {
@@ -130,8 +142,21 @@ mod imp {
 
     pub fn seal(data: &[u8]) -> Result<Vec<u8>, M> {
         let (input, entropy) = (blob(data)?, blob(ENTROPY)?);
-        let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
-        let ok = unsafe { CryptProtectData(&input, null(), &entropy, null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out) };
+        let mut out = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: null_mut(),
+        };
+        let ok = unsafe {
+            CryptProtectData(
+                &input,
+                null(),
+                &entropy,
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        };
         if ok == 0 {
             return Err(M::encryption_failed(std::io::Error::last_os_error()));
         }
@@ -140,8 +165,21 @@ mod imp {
 
     pub fn unseal(data: &[u8]) -> Result<Vec<u8>, M> {
         let (input, entropy) = (blob(data)?, blob(ENTROPY)?);
-        let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
-        let ok = unsafe { CryptUnprotectData(&input, null_mut(), &entropy, null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out) };
+        let mut out = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: null_mut(),
+        };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &input,
+                null_mut(),
+                &entropy,
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        };
         if ok == 0 {
             return Err(T::CannotUnseal.into());
         }
@@ -176,14 +214,33 @@ pub(crate) fn login_dacl(path: &std::path::Path) -> std::io::Result<Option<Vec<u
     let source = wide_path(path);
     let mut needed = 0;
     unsafe {
-        GetFileSecurityW(source.as_ptr(), DACL_SECURITY_INFORMATION, ptr::null_mut(), 0, &mut needed);
+        GetFileSecurityW(
+            source.as_ptr(),
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            0,
+            &mut needed,
+        );
         let error = io::Error::last_os_error();
-        if error.kind() == io::ErrorKind::NotFound { return Ok(None); }
-        if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) { return Err(error); }
+        if error.kind() == io::ErrorKind::NotFound {
+            return Ok(None);
+        }
+        if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
+            return Err(error);
+        }
         // Security descriptors require DWORD alignment.
         let mut descriptor = vec![0u32; (needed as usize).div_ceil(4)];
         let sd = descriptor.as_mut_ptr().cast();
-        if GetFileSecurityW(source.as_ptr(), DACL_SECURITY_INFORMATION, sd, needed, &mut needed) == 0 { return Err(io::Error::last_os_error()); }
+        if GetFileSecurityW(
+            source.as_ptr(),
+            DACL_SECURITY_INFORMATION,
+            sd,
+            needed,
+            &mut needed,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
         Ok(Some(descriptor))
     }
 }
@@ -195,9 +252,22 @@ pub(crate) fn apply_login_dacl(descriptor: &[u32], staging: &std::path::Path) ->
     let sd = descriptor.as_ptr().cast_mut().cast();
     unsafe {
         let (mut control, mut revision) = (0, 0);
-        if GetSecurityDescriptorControl(sd, &mut control, &mut revision) == 0 { return Err(io::Error::last_os_error()); }
-        let protection = if control & SE_DACL_PROTECTED != 0 { PROTECTED_DACL_SECURITY_INFORMATION } else { UNPROTECTED_DACL_SECURITY_INFORMATION };
-        if SetFileSecurityW(wide_path(staging).as_ptr(), DACL_SECURITY_INFORMATION | protection, sd) == 0 { return Err(io::Error::last_os_error()); }
+        if GetSecurityDescriptorControl(sd, &mut control, &mut revision) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let protection = if control & SE_DACL_PROTECTED != 0 {
+            PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            UNPROTECTED_DACL_SECURITY_INFORMATION
+        };
+        if SetFileSecurityW(
+            wide_path(staging).as_ptr(),
+            DACL_SECURITY_INFORMATION | protection,
+            sd,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
     }
     Ok(())
 }
@@ -210,10 +280,11 @@ pub(crate) fn apply_default_login_dacl(staging: &std::path::Path) -> std::io::Re
     use windows_sys::Win32::{
         Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE},
         Security::{
-            AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor,
-            IsValidSid, SetFileSecurityW, SetSecurityDescriptorControl, SetSecurityDescriptorDacl, TokenUser,
-            ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-            SECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
+            AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl,
+            InitializeSecurityDescriptor, IsValidSid, SetFileSecurityW, SetSecurityDescriptorControl,
+            SetSecurityDescriptorDacl, TokenUser, ACCESS_ALLOWED_ACE, ACL, ACL_REVISION,
+            DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SECURITY_DESCRIPTOR,
+            SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::FILE_ALL_ACCESS,
         System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -225,7 +296,9 @@ pub(crate) fn apply_default_login_dacl(staging: &std::path::Path) -> std::io::Re
     impl Drop for TokenHandle {
         fn drop(&mut self) {
             if !self.0.is_null() {
-                unsafe { CloseHandle(self.0); }
+                unsafe {
+                    CloseHandle(self.0);
+                }
             }
         }
     }
@@ -246,7 +319,14 @@ pub(crate) fn apply_default_login_dacl(staging: &std::path::Path) -> std::io::Re
 
         // QWORD-aligned buffer for TOKEN_USER and trailing SID bytes.
         let mut token_buf = vec![0u64; (needed as usize).div_ceil(size_of::<u64>())];
-        if GetTokenInformation(token.0, TokenUser, token_buf.as_mut_ptr().cast(), needed, &mut needed) == 0 {
+        if GetTokenInformation(
+            token.0,
+            TokenUser,
+            token_buf.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        ) == 0
+        {
             return Err(io::Error::last_os_error());
         }
         let user_sid = (*token_buf.as_ptr().cast::<TOKEN_USER>()).User.Sid;
@@ -257,7 +337,8 @@ pub(crate) fn apply_default_login_dacl(staging: &std::path::Path) -> std::io::Re
         let sid_len = GetLengthSid(user_sid) as usize;
         let acl_size = size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>() + sid_len;
         let acl_dwords = acl_size.div_ceil(size_of::<u32>());
-        let acl_bytes = u32::try_from(acl_dwords * size_of::<u32>()).map_err(|_| io::Error::other(M::from(T::InvalidAclSize)))?;
+        let acl_bytes = u32::try_from(acl_dwords * size_of::<u32>())
+            .map_err(|_| io::Error::other(M::from(T::InvalidAclSize)))?;
         let mut acl_buf = vec![0u32; acl_dwords];
         let acl_ptr = acl_buf.as_mut_ptr().cast();
 
@@ -279,7 +360,12 @@ pub(crate) fn apply_default_login_dacl(staging: &std::path::Path) -> std::io::Re
         if SetSecurityDescriptorControl(sd_ptr, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0 {
             return Err(io::Error::last_os_error());
         }
-        if SetFileSecurityW(wide_path(staging).as_ptr(), DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, sd_ptr) == 0 {
+        if SetFileSecurityW(
+            wide_path(staging).as_ptr(),
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            sd_ptr,
+        ) == 0
+        {
             return Err(io::Error::last_os_error());
         }
     }
@@ -319,8 +405,8 @@ mod tests {
     #[test]
     fn default_login_dacl_protects_newly_created_file_for_current_user() {
         use windows_sys::Win32::Security::{
-            AclSizeInformation, GetAclInformation, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, ACL,
-            ACL_SIZE_INFORMATION, SE_DACL_PROTECTED,
+            AclSizeInformation, GetAclInformation, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
+            ACL, ACL_SIZE_INFORMATION, SE_DACL_PROTECTED,
         };
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("restored-auth.json");
@@ -331,11 +417,17 @@ mod tests {
         let (mut control, mut revision) = (0u16, 0u32);
         let ok = unsafe { GetSecurityDescriptorControl(sd_ptr, &mut control, &mut revision) };
         assert_ne!(ok, 0);
-        assert_ne!(control & SE_DACL_PROTECTED, 0, "default login DACL must be protected");
+        assert_ne!(
+            control & SE_DACL_PROTECTED,
+            0,
+            "default login DACL must be protected"
+        );
 
         let (mut dacl_present, mut dacl_defaulted) = (0i32, 0i32);
         let mut dacl_ptr: *mut ACL = std::ptr::null_mut();
-        let got_dacl = unsafe { GetSecurityDescriptorDacl(sd_ptr, &mut dacl_present, &mut dacl_ptr, &mut dacl_defaulted) };
+        let got_dacl = unsafe {
+            GetSecurityDescriptorDacl(sd_ptr, &mut dacl_present, &mut dacl_ptr, &mut dacl_defaulted)
+        };
         assert_ne!(got_dacl, 0);
         assert_ne!(dacl_present, 0, "default login DACL must be present");
         assert!(!dacl_ptr.is_null(), "default login DACL must not be NULL");
@@ -349,7 +441,10 @@ mod tests {
             )
         };
         assert_ne!(got_info, 0);
-        assert_eq!(size_info.AceCount, 1, "default login DACL must contain only a single current-user ACE");
+        assert_eq!(
+            size_info.AceCount, 1,
+            "default login DACL must contain only a single current-user ACE"
+        );
 
         // Current user retains read/write/delete access.
         std::fs::write(&file, b"updated").unwrap();

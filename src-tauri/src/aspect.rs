@@ -37,13 +37,25 @@ mod imp {
         if client_w <= 0 {
             return None;
         }
-        Some(((w.right - w.left) - client_w, (w.bottom - w.top) - (c.bottom - c.top)))
+        Some((
+            (w.right - w.left) - client_w,
+            (w.bottom - w.top) - (c.bottom - c.top),
+        ))
     }
 
-    unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, _data: usize) -> LRESULT {
+    unsafe extern "system" fn subclass(
+        h: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+        id: usize,
+        _data: usize,
+    ) -> LRESULT {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if msg == WM_POWERBROADCAST && wp as u32 == PBT_APMRESUMEAUTOMATIC {
-                if let Some(wake) = WAKE.get() { let _ = wake.send(crate::PollWake::Resume); }
+                if let Some(wake) = WAKE.get() {
+                    let _ = wake.send(crate::PollWake::Resume);
+                }
             }
             if msg == WM_NCDESTROY {
                 let _ = RemoveWindowSubclass(h, Some(subclass), id);
@@ -143,7 +155,15 @@ mod imp {
             }
             let client_h = super::client_height(client_w, ratio, clamped_max);
             if (c.bottom - c.top - client_h).abs() > 1 {
-                return SetWindowPos(h, std::ptr::null_mut(), 0, 0, client_w + cw, client_h + ch, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != 0;
+                return SetWindowPos(
+                    h,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    client_w + cw,
+                    client_h + ch,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                ) != 0;
             }
             false
         }
@@ -161,9 +181,9 @@ pub fn client_height(client_w: i32, ratio: f64, max: u32) -> i32 {
 }
 
 #[cfg(windows)]
-pub use imp::{reclamp, set};
-#[cfg(windows)]
 pub(crate) use imp::attach;
+#[cfg(windows)]
+pub use imp::{reclamp, set};
 #[cfg(not(windows))]
 pub(crate) fn attach(_hwnd: isize, _wake: std::sync::mpsc::Sender<crate::PollWake>) {}
 #[cfg(not(windows))]
@@ -172,7 +192,9 @@ pub fn set(_ratio: f64, _max_client_height: u32) -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn reclamp(_max_client_height: u32) -> bool { false }
+pub fn reclamp(_max_client_height: u32) -> bool {
+    false
+}
 
 #[cfg(test)]
 mod tests {

@@ -6,7 +6,7 @@
   <a href="https://shrimpdev.win/en/programs/token-usage/"><img alt="Download on shrimpdev.win" src="https://img.shields.io/badge/Download-shrimpdev.win-0f6cbd"></a>
   <a href="https://github.com/shrimpdev-win/token-usage/actions/workflows/ci.yml"><img alt="CI Checks" src="https://github.com/shrimpdev-win/token-usage/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0-blue"></a>
-  <a href="https://shrimpdev.win/en/programs/token-usage/"><img alt="Version v0.3.0" src="https://img.shields.io/badge/Version-v0.3.0-326d54"></a>
+  <a href="https://shrimpdev.win/en/programs/token-usage/"><img alt="Version v0.4.0" src="https://img.shields.io/badge/Version-v0.4.0-326d54"></a>
   <img alt="Tauri 2 · Rust · React 19" src="https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-43556c">
   <img alt="Windows x64" src="https://img.shields.io/badge/Platform-Windows%20x64-0078d4">
   <img alt="EN · KO · ZH · JA" src="https://img.shields.io/badge/Languages-EN%20%C2%B7%20KO%20%C2%B7%20ZH%20%C2%B7%20JA-654e88">
@@ -19,29 +19,31 @@
 **English** | [한국어](README.ko.md)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/home-light.png">
-  <img src="docs/screenshots/home-light.png" alt="Token Usage v0.3.0 Command Capsule widget and Command Rail overview window showing Claude Code, Codex, and Antigravity remaining limits" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/0.4/home-en-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/0.4/home-en-light.png">
+  <img src="docs/screenshots/0.4/home-en-light.png" alt="Token Usage widget, overview of three services and Claude Code limits" width="100%">
 </picture>
 
 ## Why Token Usage?
 
-Check remaining 5-hour and weekly quotas for **Claude Code**, **Codex CLI**, and **Antigravity CLI (`agy`)** right from your Windows taskbar or a compact floating capsule — without opening terminals or breaking focus. Token Usage runs locally with zero telemetry, lets you choose only the services you use, and optionally seals signed-in accounts with Windows DPAPI so you can compare quotas across accounts and switch in one click.
+Check **Claude Code**, **Codex** and **Antigravity** limits on your Windows taskbar. Click the widget to see when each limit resets and compare saved accounts. Saving sign-ins is optional. Windows DPAPI protects saved sign-ins for the current user.
 
 ## Key features
 
 | Feature | How it works |
 | --- | --- |
-| **Command Capsule readout** | Shows per-service icons, crisp percentages, and slim brand/status progress bars in the Windows taskbar or an on-screen floating overlay (auto-falls back to overlay when taskbar space is tight). Hovering displays a clean percentage-only tooltip; right-click to refresh or switch display mode. |
-| **Command Rail flyout** | Fixed left icon rail with live status dots, compact topbar (`Left %` / `Used %` toggle, always-on-top pin, close), and one-click refresh. |
+| **Taskbar and overlay** | The widget fits between app buttons and the notification area. It moves into an overlay when space is tight or button positions are uncertain. Right-click to refresh or change modes. |
+| **Service details** | Select a service to see each quota, its reset time and when older values were checked. Switch between remaining and used percentages in the header. |
 | **Themes & service picker** | Choose **System**, **Dark**, or **Light** theme and toggle only the services you use during first-run onboarding or at the top of Settings. |
-| **Encrypted account switching** | Opt-in local account vault sealed with **Windows DPAPI** (current-user scope). Check remaining limits across all saved accounts at once, assign custom aliases, and switch safely with transactional rollback protection. |
+| **Saved accounts** | The active account comes first. Check all saved limits together, see which account needs attention, click an account name to edit its alias, or compare quotas before switching. |
 | **Flexible alerts & intervals** | Optional Windows notifications at custom warning/critical thresholds (20% / 5% by default) plus recovery alerts when low limits reset. Supports Manual, 1, 2, 5, 15, 30, and 60-minute refresh intervals and a configurable global shortcut. |
 | **Multilingual UI** | Built-in **English**, **한국어**, **简体中文**, and **日本語** interface and installer. |
 
-| Service details & account switching | Instant settings |
+| Saved accounts | Language picker |
 | :---: | :---: |
-| <img src="docs/screenshots/detail-dark.png" width="380" alt="Claude Code detail view with 5-hour and weekly quotas and encrypted saved accounts"> | <img src="docs/screenshots/settings-dark.png" width="380" alt="Settings view showing visible-service toggles, quota metric, theme, and display mode"> |
+| <img src="docs/screenshots/0.4/accounts-en-light.png" width="380" alt="Remaining limits and sign-in status for each saved account"> | <img src="docs/screenshots/0.4/language-en-dark.png" width="380" alt="Language menu in dark mode"> |
+
+When a session expires, the [sign-in notice](docs/screenshots/0.4/expired-en-light.png) shows when limits were last checked and offers a way to sign in again.
 
 ## Download and install
 
@@ -51,7 +53,7 @@ Download the official Windows x64 installer from the official website:
 - **한국어**: [**개발새우(shrimpdev.win)에서 내려받기**](https://shrimpdev.win/ko/programs/token-usage/)
 - **简体中文**: [在 shrimpdev.win 下载](https://shrimpdev.win/zh/programs/token-usage/) · **日本語**: [shrimpdev.win でダウンロード](https://shrimpdev.win/ja/programs/token-usage/)
 
-Run `Token Usage_0.3.0_x64-setup.exe` (per-user install, no administrator elevation required). Make sure you are already signed in to the CLI tools you use (`claude` `/login`, Codex CLI, or `agy`), pick your services on first launch, and click the capsule or tray icon to open the window.
+Run `Token Usage_0.4.0_x64-setup.exe` to install for your Windows account. For managed deployment, choose the MSI for your language. Use the same installer format for updates. Sign in to the CLI tools you use, then choose your services on first launch.
 
 ### Keyboard shortcuts
 
@@ -68,10 +70,11 @@ Token Usage queries internal quota/profile endpoints using your existing local C
 
 ## Privacy and local data
 
-- **Direct requests only (no analytics, no proxy servers):**
+- **Network destinations**
   - **Claude Code**: `api.anthropic.com/api/oauth/usage` and `…/oauth/profile`
   - **Codex**: `chatgpt.com/backend-api/wham/usage`
   - **Antigravity (`agy`)**: Google Cloud Code (`loadCodeAssist`, `retrieveUserQuotaSummary`), `googleapis.com/oauth2/v3/userinfo`, and local `agy.exe` version/fallback lookup when enabled
+  - Checking for updates in Settings requests `shrimpdev.win/downloads/token-usage/latest.json`.
 - **Tokens stay in Rust**: OAuth tokens are never passed to WebView, logs, notifications, or diagnostics. Diagnostics mask emails and user profile paths.
 - **Account saving is off by default**: When enabled, saved logins are encrypted with Windows DPAPI under `%LOCALAPPDATA%\kr.argos.tokenusage\accounts\`. Disabling it removes saved entries.
 - **Uninstall cleanup**: Settings live in `%APPDATA%\kr.argos.tokenusage` and local vault/WebView data in `%LOCALAPPDATA%\kr.argos.tokenusage`. The NSIS uninstaller cleans up startup entries and optionally removes stored app data.
@@ -83,23 +86,27 @@ Requirements on Windows: Node.js (`>=22.13`, see `.nvmrc`), Rust MSVC toolchain 
 ```powershell
 npm ci
 npm run dev            # Development mode
-npm run build          # Release binary + NSIS installer (src-tauri/target/release/bundle/nsis/)
+npm run build          # Custom WebView2 setup EXE + MSI (src-tauri/target/release/bundle/)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-windows-bundles.ps1
 ```
 
 Run the full verification suite (uses synthetic fixtures only — no real credentials or network calls):
 
 ```powershell
+npm run format:check
+cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 npm run typecheck
 npm run lint
 npm run test:ui
 npm run build:ui
+npm run test:layout -- .cache/shots/layout 360x408 dist
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 cargo test --locked --manifest-path src-tauri/Cargo.toml --release
 npm run test:desktop
 ```
 
-The v0.3.0 verification suite covers **218 Vitest UI tests, 293 Rust unit/integration tests, and an isolated WebView2 desktop smoke test**.
+The layout checks exercise scaling, themes, long labels, pickers and keyboard interaction in Edge. The desktop test uses a separate test application and temporary profiles. All screenshots above use synthetic data.
 
 ## Documentation
 

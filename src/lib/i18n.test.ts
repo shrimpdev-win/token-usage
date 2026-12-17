@@ -2,12 +2,30 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { expect, it } from "vitest";
-import { applyLocale, captureError, errorText, FlyoutError, messages, resolveLocale, tr, type Locale, type MessageKey } from "./i18n";
+import {
+  applyLocale,
+  captureError,
+  errorText,
+  FlyoutError,
+  messages,
+  resolveLocale,
+  tr,
+  type Locale,
+  type MessageKey,
+} from "./i18n";
 import { fmtClock, fmtPct, fmtRelative, fmtRemaining, fmtReset, fmtResetAt } from "./format";
 import { commandTitle } from "./issues";
 import { resetClock } from "./view";
 
-it.each([["ko-KR", "ko"], ["zh-Hant-TW", "zh"], ["ZH-cn", "zh"], ["ja-JP", "ja"], ["en-GB", "en"], ["fr-FR", "en"], ["kok-IN", "en"]])("maps %s to %s", (tag, locale) => {
+it.each([
+  ["ko-KR", "ko"],
+  ["zh-Hant-TW", "zh"],
+  ["ZH-cn", "zh"],
+  ["ja-JP", "ja"],
+  ["en-GB", "en"],
+  ["fr-FR", "en"],
+  ["kok-IN", "en"],
+])("maps %s to %s", (tag, locale) => {
   expect(resolveLocale(tag)).toBe(locale);
 });
 
@@ -28,21 +46,24 @@ it.each([
   ["ko", "1분 전", "오늘 12:00", "1% 미만", "금", "언어 변경 실패", "리셋까지 5분"],
   ["zh", "1分钟前", "今天 12:00", "<1%", "周五", "更改语言失败", "距重置还有 5 分钟"],
   ["ja", "1 分前", "今日 12:00", "1%未満", "金", "言語の変更に失敗しました", "リセットまで 5分"],
-] as const)("formats values and resolves command labels in %s", (locale: Locale, ago, today, small, weekday, failure, reset) => {
-  applyLocale(locale);
-  const now = new Date(2026, 9, 13, 12).getTime();
-  const iso = (t: number) => new Date(t).toISOString();
-  expect(fmtRelative(iso(now - 60000), now)).toBe(ago);
-  expect(fmtClock(iso(now))).toBe("12:00");
-  expect(fmtResetAt(iso(now), now)).toBe(today);
-  expect(resetClock(iso(now + 3 * 86400000), now)).toContain(weekday);
-  expect(fmtReset(iso(now + 300000), now).text).toBe(reset);
-  expect(fmtRemaining(0.99)).toBe(small);
-  expect(fmtRemaining(8.99)).toBe("8%");
-  expect(fmtPct(1.25, 2)).toBe("1.25%");
-  expect(commandTitle("language")).toBe(failure);
-  expect(tr("loginChange", "Codex", "$&")).toContain("$&");
-});
+] as const)(
+  "formats values and resolves command labels in %s",
+  (locale: Locale, ago, today, small, weekday, failure, reset) => {
+    applyLocale(locale);
+    const now = new Date(2026, 9, 13, 12).getTime();
+    const iso = (t: number) => new Date(t).toISOString();
+    expect(fmtRelative(iso(now - 60000), now)).toBe(ago);
+    expect(fmtClock(iso(now))).toBe("12:00");
+    expect(fmtResetAt(iso(now), now)).toBe(today);
+    expect(resetClock(iso(now + 3 * 86400000), now)).toContain(weekday);
+    expect(fmtReset(iso(now + 300000), now).text).toBe(reset);
+    expect(fmtRemaining(0.99)).toBe(small);
+    expect(fmtRemaining(8.99)).toBe("8%");
+    expect(fmtPct(1.25, 2)).toBe("1.25%");
+    expect(commandTitle("language")).toBe(failure);
+    expect(tr("loginChange", "Codex", "$&")).toContain("$&");
+  },
+);
 
 it("preserves plural units, grouped counts, and pending local error details across switches", () => {
   applyLocale("en");
@@ -65,7 +86,10 @@ it("keeps Korean UI literals in the dictionaries", () => {
       } else if (/\.tsx?$/.test(path) && !path.includes(".test.")) {
         const file = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
         function inspect(node: ts.Node) {
-          if ((ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node) || ts.isJsxText(node)) && /\p{Script=Hangul}/u.test(node.text)) {
+          if (
+            (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node) || ts.isJsxText(node)) &&
+            /\p{Script=Hangul}/u.test(node.text)
+          ) {
             hits.push(path + ":" + (file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1));
           }
           ts.forEachChild(node, inspect);

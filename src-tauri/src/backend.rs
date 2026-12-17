@@ -5,7 +5,10 @@ use crate::i18n::{issue_id, Message as M, Text as T};
 // Network lookups never run under the backend lock. A refresh is `begin` (decide, build a
 // job) → `live::fetch` (no lock) → `finish` (store the result if it still applies).
 use crate::{
-    accounts::{active_home, active_login, iso, summary, timestamp, unreadable_summary, Entry, Login, Migration, Store, SwitchError},
+    accounts::{
+        active_home, active_login, iso, summary, timestamp, unreadable_summary, Entry, Login, Migration,
+        Store, SwitchError,
+    },
     http::Http,
     live::{FetchError, Fetched, Job},
     paths::{display, masked, Config},
@@ -18,6 +21,9 @@ use std::{
     path::PathBuf,
     sync::Arc,
 };
+
+mod saved;
+use saved::SavedChecks;
 
 /// A provider's answer is reused for this long unless a refresh is forced.
 pub const CACHE_MS: i64 = 25_000;
@@ -35,6 +41,21 @@ pub enum Refresh {
     Requested(bool),
     Scheduled,
     Open,
+    /// One check after waking the PC, subject to the user's automatic polling choices.
+    Resume,
+}
+
+impl Refresh {
+    fn forced(self) -> bool {
+        matches!(self, Self::Requested(true) | Self::Resume)
+    }
+
+    fn cli_cache(self) -> crate::agy::CliCache {
+        match self {
+            Self::Requested(true) => crate::agy::CliCache::Bypass,
+            _ => crate::agy::CliCache::Reuse,
+        }
+    }
 }
 
 /// How much a limit reading can be trusted right now.
@@ -47,7 +68,14 @@ pub enum Refresh {
 /// - fresh: otherwise. Only fresh values raise alerts.
 ///
 /// Judged per window, so a passed 5-hour reset does not expire the weekly window.
-pub fn freshness(window: &Value, success_at: i64, now: i64, interval_secs: u64, failed_since: bool, from_disk: bool) -> &'static str {
+pub fn freshness(
+    window: &Value,
+    success_at: i64,
+    now: i64,
+    interval_secs: u64,
+    failed_since: bool,
+    from_disk: bool,
+) -> &'static str {
     let reset_passed = timestamp(&window["resetsAt"]).is_some_and(|r| r <= now);
     let max_age = (interval_secs as i64 * 2_000).max(120_000);
     if reset_passed {
@@ -68,24 +96,54 @@ struct Success {
 
 impl Success {
     fn retain_missing(&mut self, previous: Option<&Self>, store: &Store, provider: Provider, key: &str) {
-        let Some(disabled) = &mut self.partial_disabled else { return; };
-        let disk;
-        let (history, checked) = if let Some(previous) = previous {
+        let Some(disabled) = &mut self.partial_disabled else {
+            return;
+        };
+        if let Some(previous) = previous {
             if let Some(earlier) = &previous.partial_disabled {
-                disabled.extend(earlier.iter().filter(|id| crate::live::window_for_id(&self.windows, id).is_none()).cloned());
+                disabled.extend(
+                    earlier
+                        .iter()
+                        .filter(|id| crate::live::window_for_id(&self.windows, id).is_none())
+                        .cloned(),
+                );
             }
-            (&previous.windows, previous.at)
-        } else {
-            let Some(saved) = store.list(provider).ok().and_then(|rows| rows.into_iter().find(|s| s.key == key)) else { return; };
-            let checked = saved.checked_at.as_ref().and_then(|t| timestamp(&json!(t))).unwrap_or(0);
-            disk = local_windows(&saved, provider, self.at, 0);
-            (&disk, checked)
+            self.append_missing(&previous.windows, previous.at);
+        } else if let Some(saved) = store
+            .get(provider, key)
+            .filter(|s| Store::snapshot_login(provider, s).is_ok())
+        {
+            self.retain_saved(provider, &saved);
+        }
+    }
+
+    fn retain_saved(&mut self, provider: Provider, saved: &crate::accounts::Snapshot) {
+        if self.partial_disabled.is_none() {
+            return;
+        }
+        let checked = saved
+            .checked_at
+            .as_ref()
+            .and_then(|t| timestamp(&json!(t)))
+            .unwrap_or(0);
+        self.append_missing(&local_windows(saved, provider, self.at, 0), checked);
+    }
+
+    fn append_missing(&mut self, history: &[Value], checked: i64) {
+        let Some(disabled) = &self.partial_disabled else {
+            return;
         };
         for old in history {
-            let Some(id) = old["id"].as_str() else { continue; };
-            if disabled.contains(id) || crate::live::window_for_id(&self.windows, id).is_some() { continue; }
+            let Some(id) = old["id"].as_str() else {
+                continue;
+            };
+            if disabled.contains(id) || crate::live::window_for_id(&self.windows, id).is_some() {
+                continue;
+            }
             let mut retained = old.clone();
-            if retained["observedAt"].is_null() && checked > 0 { retained["observedAt"] = json!(iso(checked)); }
+            if retained["observedAt"].is_null() && checked > 0 {
+                retained["observedAt"] = json!(iso(checked));
+            }
             retained["freshness"] = json!("stale");
             self.windows.push(retained);
         }
@@ -99,27 +157,31 @@ struct ProviderState {
     home: Option<PathBuf>,
     login_revision: Option<String>,
     anonymous_slot: Option<String>,
-    profile_in_flight: bool,
+    /// Profile work for an old credential must not block a newly selected account.
+    profile_generation: Option<u64>,
     metadata_holds: HashMap<String, i64>,
     /// Lookups started under an older generation are discarded when they finish.
     generation: u64,
     /// Bumped only on account/home changes, switches, recovery, or pin changes (not same-account token refresh).
     account_generation: u64,
-    in_flight: bool,
+    /// Keep the running key even if a CLI switch clears the new account's attempt history.
+    in_flight: Option<String>,
     /// The saved-account view is waiting for this provider's active session lookup.
     checking_current_saved: bool,
+    saved: SavedChecks,
     /// A refresh asked for while one was running (true = forced). At most one is kept.
     pending: Option<bool>,
     next_reset_at: Option<i64>,
     last_attempt_at: Option<i64>,
     last_attempt_tick: Option<i64>,
+    last_resume_tick: Option<i64>,
     attempt_account: Option<String>,
     partial: bool,
     partial_cli_only: bool,
     error: Option<FetchError>,
-    backoff_until: Option<i64>,
-    /// True when `backoff_until` came from a server 429/Retry-After hold (not local timeout/network backoff).
-    backoff_from_server: bool,
+    /// A manual request may override local failures. Server deadlines are owned
+    /// by the account, shared with saved checks and cannot be overridden.
+    local_backoff_until: Option<i64>,
     server_holds: HashMap<String, i64>,
     failures: u32,
     /// Last successful lookup per account. In memory only, independent of saving logins.
@@ -142,31 +204,71 @@ struct ProviderState {
 }
 
 impl ProviderState {
+    fn server_hold(&self) -> Option<i64> {
+        self.server_holds.get(self.account.as_ref()?).copied()
+    }
+
+    fn backoff_until(&self) -> Option<i64> {
+        self.local_backoff_until.max(self.server_hold())
+    }
+
+    fn inherit_hold(&mut self, key: &str) {
+        if let Some(deadline) = self.server_hold() {
+            let hold = self.server_holds.entry(key.to_owned()).or_default();
+            *hold = (*hold).max(deadline);
+        }
+    }
+
     fn usage(&self) -> Option<&Success> {
-        self.unverified_usage.as_ref().or_else(|| self.successes.get(self.account.as_ref()?))
+        self.unverified_usage
+            .as_ref()
+            .or_else(|| self.successes.get(self.account.as_ref()?))
     }
 
     fn automatic_refresh_blocked(&self) -> bool {
-        !self.partial_cli_only && self.error.as_ref().is_some_and(|e| !e.retryable) && self.attempt_account == self.account
+        !self.partial_cli_only
+            && self.error.as_ref().is_some_and(|e| !e.retryable)
+            && self.attempt_account == self.account
     }
 
     fn delay_ms(&self, now: i64, tick: i64, interval_secs: u64, jitter_ms: i64) -> Option<i64> {
-        if self.in_flight || self.account.is_none() || self.automatic_refresh_blocked() || interval_secs == 0 { return None; }
-        if let Some(until) = self.backoff_until { return Some(until.saturating_sub(tick).max(0)); }
-        let Some(last) = self.last_attempt_tick else { return Some(0) };
-        let regular = last.saturating_add(interval_secs as i64 * 1000).saturating_sub(tick);
-        let reset = self.next_reset_at.filter(|r| Some(*r) > self.last_attempt_at)
+        if self.in_flight.is_some()
+            || self.account.is_none()
+            || self.automatic_refresh_blocked()
+            || interval_secs == 0
+        {
+            return None;
+        }
+        if let Some(until) = self.backoff_until() {
+            return Some(until.saturating_sub(tick).max(0));
+        }
+        let Some(last) = self.last_attempt_tick else {
+            return Some(0);
+        };
+        let regular = last
+            .saturating_add(interval_secs as i64 * 1000)
+            .saturating_sub(tick);
+        let reset = self
+            .next_reset_at
+            .filter(|r| Some(*r) > self.last_attempt_at)
             .map(|r| r.saturating_add(jitter_ms).saturating_sub(now));
         Some(reset.map_or(regular, |reset| regular.min(reset)).max(0))
     }
 
     fn due_on_open(&self, now: i64, tick: i64) -> bool {
-        let Some(last) = self.last_attempt_tick else { return true };
+        let Some(last) = self.last_attempt_tick else {
+            return true;
+        };
         if tick.saturating_sub(last) < OPEN_AGE_MS {
             return false;
         }
         self.usage().is_none_or(|usage| {
-            let oldest = usage.windows.iter().filter_map(|w| timestamp(&w["observedAt"])).min().unwrap_or(usage.at);
+            let oldest = usage
+                .windows
+                .iter()
+                .filter_map(|w| timestamp(&w["observedAt"]))
+                .min()
+                .unwrap_or(usage.at);
             now < oldest || now.saturating_sub(oldest) >= OPEN_AGE_MS
         })
     }
@@ -176,6 +278,7 @@ impl ProviderState {
 #[derive(Clone)]
 pub struct Ticket {
     pub provider: Provider,
+    cli_cache: crate::agy::CliCache,
     generation: u64,
     account_generation: u64,
     account: String,
@@ -186,8 +289,16 @@ pub struct Ticket {
 }
 
 impl Ticket {
-    pub fn account(&self) -> &str { &self.account }
-    pub(crate) fn opaque_agy(&self) -> bool { self.provider == Provider::Agy && self.account.starts_with("refresh:") }
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+    pub(crate) fn opaque_agy(&self) -> bool {
+        self.provider == Provider::Agy && self.account.starts_with("refresh:")
+    }
+
+    pub(crate) fn fetch(&self, http: &dyn Http, config: &Config, job: &Job) -> Result<Fetched, FetchError> {
+        crate::live::fetch_guarded_with_cli_cache(http, config, job, config.clock.now_ms(), self.cli_cache)
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -210,11 +321,12 @@ pub struct Backend {
     pub remote_enabled: bool,
     /// Providers for which automatic background polling is disabled by the user.
     pub polling_disabled: HashSet<Provider>,
+    /// Visibility is independent of the polling preference preserved while hidden.
+    pub(crate) hidden: HashSet<Provider>,
     pub interval_secs: u64,
     /// CLI folder to use per provider when several exist.
     pub pins: BTreeMap<Provider, PathBuf>,
     states: [ProviderState; 3],
-    checking_saved: [bool; 3],
     last_migration: Option<Migration>,
     reset_jitter: RandomState,
     revision: u64,
@@ -230,7 +342,10 @@ fn index(p: Provider) -> usize {
 
 /// Account key used for in-memory state; logins we cannot identify share one slot.
 fn slot(login: &Login) -> String {
-    login.key.clone().unwrap_or_else(|| format!("unidentified:{}", login.fingerprint))
+    login
+        .key
+        .clone()
+        .unwrap_or_else(|| format!("unidentified:{}", login.fingerprint))
 }
 
 impl Backend {
@@ -243,11 +358,11 @@ impl Backend {
             saving: false,
             remote_enabled: true,
             polling_disabled: HashSet::new(),
+            hidden: HashSet::new(),
             interval_secs: crate::DEFAULT_INTERVAL_SECS,
             reset_jitter: RandomState::new(),
             pins: BTreeMap::new(),
             states: Default::default(),
-            checking_saved: [false; 3],
             last_migration: None,
             revision: 0,
             notices: vec![],
@@ -269,8 +384,13 @@ impl Backend {
     }
 
     fn awaiting_agy_backup(&self, login: Option<&Login>) -> bool {
-        self.saving && login.is_some_and(|l| l.provider == Provider::Agy && l.key.as_deref()
-            .is_some_and(|key| key.starts_with("refresh:") && self.store.get(Provider::Agy, key).is_none()))
+        self.saving
+            && login.is_some_and(|l| {
+                l.provider == Provider::Agy
+                    && l.key.as_deref().is_some_and(|key| {
+                        key.starts_with("refresh:") && self.store.get(Provider::Agy, key).is_none()
+                    })
+            })
     }
 
     /// Seal plaintext snapshots and move them out of an older data folder.
@@ -298,16 +418,31 @@ impl Backend {
         }
     }
 
-    pub fn saved_count(&self) -> Result<usize, M> { self.store.count() }
+    pub fn saved_count(&self) -> Result<usize, M> {
+        self.store.count()
+    }
     fn leftover_count(&self) -> Result<usize, M> {
         let local = self.store.count()?;
-        let old = self.legacy_data.as_ref().map(|p| Store::new(p).count()).transpose()?.unwrap_or(0);
+        let old = self
+            .legacy_data
+            .as_ref()
+            .map(|p| Store::new(p).count())
+            .transpose()?
+            .unwrap_or(0);
         Ok(local + old)
     }
 
-    pub fn initialize_saving(&mut self, roaming: &std::path::Path, choice: Option<bool>, load_error: Option<&M>) {
+    pub fn initialize_saving(
+        &mut self,
+        roaming: &std::path::Path,
+        choice: Option<bool>,
+        load_error: Option<&M>,
+    ) {
         self.legacy_data = (roaming != self.config.data).then(|| roaming.to_path_buf());
-        if let Some(e) = load_error { self.notice(e.clone()); return; }
+        if let Some(e) = load_error {
+            self.notice(e.clone());
+            return;
+        }
         if choice == Some(false) {
             // A previous OFF or a safe fallback after damaged settings must never import logins.
             // Only the explicit cleanup command authorizes deleting remaining files.
@@ -316,25 +451,69 @@ impl Backend {
         self.migrate(roaming);
         self.saving = choice.unwrap_or_else(|| match self.store.count() {
             Ok(n) => n > 0,
-            Err(e) => { self.notice(e); false }
+            Err(e) => {
+                self.notice(e);
+                false
+            }
         });
     }
     pub fn clear_accounts(&mut self) -> Result<(), M> {
         let local = self.store.clear();
-        let old = self.legacy_data.as_ref().map(|p| Store::new(p).clear()).transpose();
+        let old = self
+            .legacy_data
+            .as_ref()
+            .map(|p| Store::new(p).clear())
+            .transpose();
         let errors: Vec<_> = [local.err(), old.err()].into_iter().flatten().collect();
-        if let Some(error) = errors.into_iter().reduce(M::joined) { return Err(error); }
-        for state in &mut self.states { state.history_error = None; state.storage_error = None; }
+        if let Some(error) = errors.into_iter().reduce(M::joined) {
+            return Err(error);
+        }
+        for state in &mut self.states {
+            state.history_error = None;
+            state.storage_error = None;
+            state.saved.invalidate();
+        }
         Ok(())
     }
 
     // Stable for a given service and boundary, staggered across app instances.
     fn reset_jitter_ms(&self, provider: Provider) -> i64 {
-        1000 + (self.reset_jitter.hash_one((provider, self.states[index(provider)].next_reset_at)) % 4001) as i64
+        1000 + (self
+            .reset_jitter
+            .hash_one((provider, self.states[index(provider)].next_reset_at))
+            % 4001) as i64
     }
 
     pub fn auto_poll_enabled(&self, provider: Provider) -> bool {
-        self.remote_enabled && self.interval_secs > 0 && !self.polling_disabled.contains(&provider)
+        self.remote_enabled
+            && self.interval_secs > 0
+            && !self.hidden.contains(&provider)
+            && !self.polling_disabled.contains(&provider)
+    }
+
+    pub(crate) fn visible_providers(&self) -> Vec<Provider> {
+        Provider::ALL
+            .into_iter()
+            .filter(|p| !self.hidden.contains(p))
+            .collect()
+    }
+
+    pub(crate) fn set_allow_agy_cli(&mut self, allow: bool) {
+        let newly_enabled = allow && !self.config.allow_agy_cli;
+        self.config.allow_agy_cli = allow;
+        if newly_enabled {
+            let state = self.state(Provider::Agy);
+            // An expired token can now be checked by the CLI. Leave server holds intact.
+            if state.in_flight.is_none()
+                && state
+                    .error
+                    .as_ref()
+                    .is_some_and(|e| matches!(e.code.as_str(), "auth" | "expired" | "cli_unavailable"))
+            {
+                state.attempt_account = None;
+                state.last_attempt_tick = None;
+            }
+        }
     }
 
     /// After a snapshot, milliseconds until the next request and the next visible expiry.
@@ -342,11 +521,19 @@ impl Backend {
         let st = &self.states[index(provider)];
         let now = self.config.clock.now_ms();
         let delay = if self.auto_poll_enabled(provider) {
-            st.delay_ms(now, self.config.clock.monotonic_ms(), self.interval_secs, self.reset_jitter_ms(provider))
+            st.delay_ms(
+                now,
+                self.config.clock.monotonic_ms(),
+                self.interval_secs,
+                self.reset_jitter_ms(provider),
+            )
         } else {
             None
         };
-        let expiry = st.next_reset_at.filter(|reset| *reset > now).map(|reset| reset.saturating_sub(now));
+        let expiry = st
+            .next_reset_at
+            .filter(|reset| *reset > now)
+            .map(|reset| reset.saturating_sub(now));
         (delay, expiry)
     }
 
@@ -357,20 +544,40 @@ impl Backend {
         self.states
             .iter()
             .filter_map(|st| st.usage())
-            .flat_map(|s| s.windows.iter().map(move |w| timestamp(&w["observedAt"]).unwrap_or(s.at)))
+            .flat_map(|s| {
+                s.windows
+                    .iter()
+                    .map(move |w| timestamp(&w["observedAt"]).unwrap_or(s.at))
+            })
             .map(|at| at.saturating_add(max_age).saturating_add(1))
             .filter(|deadline| *deadline > now)
             .min()
     }
 
-    /// Decide whether to look up `provider` now and build the job. None: nothing to do
-    /// (no login, already running — then it is queued once —, cached, or backing off).
+    /// Explain a manual request which started no jobs.
     pub(crate) fn skip_reason(&self, providers: &[Provider]) -> &'static str {
-        if !self.remote_enabled { return "onboarding"; }
-        if providers.iter().any(|p| self.states[index(*p)].in_flight) { return "in_flight"; }
-        if providers.iter().any(|p| self.states[index(*p)].read_error.is_some()) { return "read_error"; }
+        if !self.remote_enabled {
+            return "onboarding";
+        }
+        if providers
+            .iter()
+            .any(|p| self.states[index(*p)].in_flight.is_some())
+        {
+            return "in_flight";
+        }
+        if providers
+            .iter()
+            .any(|p| self.states[index(*p)].read_error.is_some())
+        {
+            return "read_error";
+        }
         let tick = self.config.clock.monotonic_ms();
-        if providers.iter().any(|p| self.states[index(*p)].backoff_until.is_some_and(|t| t > tick)) { return "backoff"; }
+        if providers
+            .iter()
+            .any(|p| self.states[index(*p)].backoff_until().is_some_and(|t| t > tick))
+        {
+            return "backoff";
+        }
         "no_login"
     }
 
@@ -379,58 +586,101 @@ impl Backend {
     }
 
     pub fn begin_for(&mut self, provider: Provider, cause: Refresh) -> Option<(Job, Ticket)> {
-        if !self.remote_enabled {
-            return None;
-        }
-        if (self.polling_disabled.contains(&provider) || self.interval_secs == 0) && !matches!(cause, Refresh::Requested(true)) {
-            return None;
-        }
-        if matches!(cause, Refresh::Requested(true) | Refresh::Open) {
+        self.begin_batch(&[provider], cause).pop()
+    }
+
+    /// Refresh the CLI paths once for the entire batch. Scheduled and resume checks
+    /// follow a local snapshot that already discovered the available CLI homes.
+    pub(crate) fn begin_batch(&mut self, providers: &[Provider], cause: Refresh) -> Vec<(Job, Ticket)> {
+        if self.remote_enabled && matches!(cause, Refresh::Requested(true) | Refresh::Open) {
             self.rediscover();
+        }
+        providers
+            .iter()
+            .filter_map(|&p| self.begin_discovered(p, cause))
+            .collect()
+    }
+
+    fn request_login(&mut self, provider: Provider) -> Option<(Login, String)> {
+        let read = active_login(&self.config, provider, self.pin(provider).as_deref());
+        let state = self.state(provider);
+        state.read_error = read.as_ref().err().cloned();
+        let login = read.ok().flatten()?;
+        let key = slot(&login);
+        note_account(state, Some(&key), Some(&login));
+        Some((login, key))
+    }
+
+    fn begin_discovered(&mut self, provider: Provider, cause: Refresh) -> Option<(Job, Ticket)> {
+        if !self.remote_enabled
+            || (!matches!(cause, Refresh::Requested(true)) && !self.auto_poll_enabled(provider))
+        {
+            return None;
         }
         let now = self.config.clock.now_ms();
         let tick = self.config.clock.monotonic_ms();
         let jitter = self.reset_jitter_ms(provider);
-        if self.states[index(provider)].in_flight {
-            let Refresh::Requested(force) = cause else { return None };
+        if self.states[index(provider)].in_flight.is_some() {
+            let Refresh::Requested(force) = cause else {
+                return None;
+            };
             let st = self.state(provider);
             st.pending = Some(st.pending.unwrap_or(false) || force);
             return None;
         }
-        let read = active_login(&self.config, provider, self.pin(provider).as_deref());
-        self.state(provider).read_error = read.as_ref().err().cloned();
-        let login = read.ok().flatten()?;
-        let key = slot(&login);
+        let (login, key) = self.request_login(provider)?;
         let st = &mut self.states[index(provider)];
-        note_account(st, Some(&key), Some(&login));
-        // Forced manual refresh honors server 429 Retry-After holds, but bypasses local network/timeout backoff.
-        if st.backoff_until.is_some_and(|t| t > tick) {
-            if matches!(cause, Refresh::Requested(true)) && !st.backoff_from_server {
-                st.backoff_until = None;
-            } else {
-                return None;
-            }
+        // Forced checks can retry local network failures, but never bypass a server hold.
+        if st.server_hold().is_some_and(|t| t > tick)
+            || (!cause.forced() && st.local_backoff_until.is_some_and(|t| t > tick))
+        {
+            return None;
         }
         // After a non-retryable failure (expired/auth/forbidden…), do not re-poll the same
         // credentials automatically until they change or the user forces a refresh.
         // Only RPC-succeeded partial reads (supplemental CLI unavailable) stay on auto-polling.
-        if !matches!(cause, Refresh::Requested(true)) && st.automatic_refresh_blocked() {
+        if !cause.forced() && st.automatic_refresh_blocked() {
             return None;
         }
-        let recent = st.last_attempt_tick.is_some_and(|t| (0..CACHE_MS).contains(&tick.saturating_sub(t))) && st.attempt_account.as_deref() == Some(&key);
+        let recent = st
+            .last_attempt_tick
+            .is_some_and(|t| (0..CACHE_MS).contains(&tick.saturating_sub(t)))
+            && st.attempt_account.as_deref() == Some(&key);
         let due = match cause {
             Refresh::Requested(force) => force || !recent,
-            Refresh::Open => st.due_on_open(now, tick),
+            Refresh::Open => {
+                st.due_on_open(now, tick) || st.delay_ms(now, tick, self.interval_secs, jitter) == Some(0)
+            }
             Refresh::Scheduled => st.delay_ms(now, tick, self.interval_secs, jitter) == Some(0),
+            Refresh::Resume => {
+                st.last_resume_tick
+                    .is_none_or(|t| !(0..CACHE_MS).contains(&tick.saturating_sub(t)))
+                    || st.delay_ms(now, tick, self.interval_secs, jitter) == Some(0)
+            }
         };
         if !due {
             return None;
         }
+        if matches!(cause, Refresh::Resume) {
+            st.last_resume_tick = Some(tick);
+        }
+        st.server_holds.remove(&key);
+        st.local_backoff_until = None;
         let metadata_ready = st.metadata_holds.get(&key).is_none_or(|until| tick >= *until);
-        let wanted_profile = metadata_ready && provider == Provider::Claude
-            && (st.verified_profiles.get(&key).is_none_or(|(fingerprint, _)| fingerprint != &login.fingerprint) || st.profile_at.get(&key).is_none_or(|t| tick.saturating_sub(*t) > PROFILE_MS));
+        let wanted_profile = metadata_ready
+            && provider == Provider::Claude
+            && (st
+                .verified_profiles
+                .get(&key)
+                .is_none_or(|(fingerprint, _)| fingerprint != &login.fingerprint)
+                || st
+                    .profile_at
+                    .get(&key)
+                    .is_none_or(|t| tick.saturating_sub(*t) > PROFILE_MS));
         let needs_subject = self.saving && key.starts_with("refresh:");
-        let wanted_email = metadata_ready && self.config.userinfo_url.is_some() && provider == Provider::Agy
+        let wanted_email = metadata_ready
+            && self.config.userinfo_url.is_some()
+            && provider == Provider::Agy
             && (needs_subject || (login.email.is_none() && !st.emails_looked_up.contains(&key)));
         let job = Job {
             provider,
@@ -441,20 +691,39 @@ impl Backend {
             agy_project: st.agy_projects.get(&key).cloned(),
             want_email: wanted_email,
         };
-        st.in_flight = true;
+        st.in_flight = Some(key.clone());
         st.last_attempt_at = Some(now);
         st.last_attempt_tick = Some(tick);
         st.attempt_account = Some(key.clone());
-        Some((job, Ticket {
-            provider,
-            generation: st.generation,
-            account_generation: st.account_generation,
-            account: key,
-            home: login.home.clone(),
-            fingerprint: login.fingerprint.clone(),
-            agy_refresh_hash: login.agy_refresh_hash.clone(),
-            wanted_email,
-        }))
+        Some((
+            job,
+            Ticket {
+                provider,
+                cli_cache: cause.cli_cache(),
+                generation: st.generation,
+                account_generation: st.account_generation,
+                account: key,
+                home: login.home.clone(),
+                fingerprint: login.fingerprint.clone(),
+                agy_refresh_hash: login.agy_refresh_hash.clone(),
+                wanted_email,
+            },
+        ))
+    }
+
+    /// Claim a coalesced follow-up before releasing the backend lock. Publishing
+    /// an intermediate idle state would tell the UI the manual request was done.
+    pub(crate) fn finish_and_continue(
+        &mut self,
+        ticket: Ticket,
+        result: Result<Fetched, FetchError>,
+    ) -> Option<(Job, Ticket)> {
+        let provider = ticket.provider;
+        let checking_saved = self.state(provider).checking_current_saved;
+        let force = self.finish(ticket, result)?;
+        let next = self.begin_for(provider, Refresh::Requested(force))?;
+        self.state(provider).checking_current_saved = checking_saved;
+        Some(next)
     }
 
     /// Store a lookup result if it still applies. Returns Some(force) when another refresh
@@ -464,7 +733,7 @@ impl Backend {
         let tick = self.config.clock.monotonic_ms();
         let saving = self.saving;
         let st = self.state(ticket.provider);
-        st.in_flight = false;
+        st.in_flight = None;
         st.checking_current_saved = false;
         let mut pending = st.pending.take();
         let (current, refreshed_agy) = match self.ticket_login(&ticket) {
@@ -475,15 +744,28 @@ impl Backend {
             },
             None => (None, false),
         };
-        let effective_fingerprint = current.as_ref().map(|l| l.fingerprint.clone()).unwrap_or_else(|| ticket.fingerprint.clone());
-        let effective_account = current.as_ref().map(slot).unwrap_or_else(|| ticket.account.clone());
+        let effective_fingerprint = current
+            .as_ref()
+            .map(|l| l.fingerprint.clone())
+            .unwrap_or_else(|| ticket.fingerprint.clone());
+        let effective_account = current
+            .as_ref()
+            .map(slot)
+            .unwrap_or_else(|| ticket.account.clone());
         let opaque_demoted = refreshed_agy && effective_account != ticket.account;
         let effective_opaque = ticket.provider == Provider::Agy && effective_account.starts_with("refresh:");
         let refreshed_home = current.as_ref().map(|l| l.home.clone());
         let refreshed_hash = current.as_ref().and_then(|l| l.agy_refresh_hash.clone());
-        let can_save = saving && current.as_ref().is_some_and(|login| {
-            crate::accounts::account_actions(&self.config, ticket.provider, Some(&login.home), Some(login)).save
-        });
+        let can_save = saving
+            && current.as_ref().is_some_and(|login| {
+                crate::accounts::account_actions(
+                    &self.config,
+                    ticket.provider,
+                    Some(&login.home),
+                    Some(login),
+                )
+                .save
+            });
         let st = &mut self.states[index(ticket.provider)];
         if current.is_none() {
             // A late response can still specify a deadline for the account that made the request.
@@ -491,12 +773,8 @@ impl Backend {
                 Ok(fetched) => fetched.partial_error.as_ref(),
                 Err(error) => Some(error),
             };
-            if let Some(seconds) = error.and_then(|error| error.retry_after) {
-                let until = remember_hold(&mut st.server_holds, &ticket.account, tick, seconds);
-                if st.account.as_ref() == Some(&ticket.account) {
-                    st.backoff_until = Some(st.backoff_until.unwrap_or(until).max(until));
-                    st.backoff_from_server = true;
-                }
+            if let Some(seconds) = error.and_then(|error| server_wait(error, tick, 1)) {
+                remember_hold(&mut st.server_holds, &ticket.account, tick, seconds);
             }
             return pending;
         }
@@ -505,11 +783,20 @@ impl Backend {
                 st.login_revision = Some(format!("{}:{}", display(&home), effective_fingerprint));
                 st.home = Some(home);
             }
+            if opaque_demoted {
+                st.inherit_hold(&effective_account);
+            }
             st.account = Some(effective_account.clone());
             st.agy_refresh_hash = refreshed_hash;
-            if st.last_attempt_at.is_none() { st.last_attempt_at = Some(now); }
-            if st.last_attempt_tick.is_none() { st.last_attempt_tick = Some(tick); }
-            if st.attempt_account.is_none() || opaque_demoted { st.attempt_account = Some(effective_account.clone()); }
+            if st.last_attempt_at.is_none() {
+                st.last_attempt_at = Some(now);
+            }
+            if st.last_attempt_tick.is_none() {
+                st.last_attempt_tick = Some(tick);
+            }
+            if st.attempt_account.is_none() || opaque_demoted {
+                st.attempt_account = Some(effective_account.clone());
+            }
             if opaque_demoted {
                 if let Some(proj) = st.agy_projects.get(&ticket.account).cloned() {
                     st.agy_projects.entry(effective_account.clone()).or_insert(proj);
@@ -518,8 +805,8 @@ impl Backend {
         }
         match result {
             Ok(mut fetched) => {
-                let cleared_stale_auth = refreshed_agy
-                    && fetched.partial_error.as_ref().is_some_and(|e| e.code == "auth");
+                let cleared_stale_auth =
+                    refreshed_agy && fetched.partial_error.as_ref().is_some_and(|e| e.code == "auth");
                 if cleared_stale_auth {
                     fetched.partial_error = None;
                 }
@@ -527,14 +814,22 @@ impl Backend {
                     st.last_attempt_tick = None;
                     pending = Some(pending.unwrap_or(false));
                 }
-                let details = st.details.entry(effective_account.clone()).or_insert_with(|| json!({}));
+                let details = st
+                    .details
+                    .entry(effective_account.clone())
+                    .or_insert_with(|| json!({}));
                 if let Some(obj) = fetched.account.as_object() {
                     for (k, v) in obj {
-                        if k != "plan" || v.as_str().is_some_and(|s| !s.trim().is_empty()) { details[k] = v.clone(); }
+                        if k != "plan" || v.as_str().is_some_and(|s| !s.trim().is_empty()) {
+                            details[k] = v.clone();
+                        }
                     }
                 }
                 let plan = details["plan"].as_str().map(String::from);
-                let (email, org) = (details["email"].as_str().map(String::from), details["organization"].as_str().map(String::from));
+                let (email, org) = (
+                    details["email"].as_str().map(String::from),
+                    details["organization"].as_str().map(String::from),
+                );
                 if ticket.wanted_email && fetched.account["email"].is_string() {
                     st.emails_looked_up.insert(effective_account.clone());
                 }
@@ -543,26 +838,80 @@ impl Backend {
                 }
                 for window in &mut fetched.windows {
                     if window["origin"] == "cli" {
-                        let cached_after_failure = fetched.partial_error.is_some() && timestamp(&window["observedAt"]) < st.last_attempt_at;
-                        let still_same_observation = st.successes.get(&effective_account).is_some_and(|previous| previous.windows.iter().any(|old|
-                            old["id"] == window["id"] && old["origin"] == "cli" && old["freshness"] == "stale" && old["observedAt"] == window["observedAt"]));
-                        if cached_after_failure || still_same_observation { window["freshness"] = json!("stale"); }
+                        let cached_after_failure = fetched.partial_error.is_some()
+                            && timestamp(&window["observedAt"]) < st.last_attempt_at;
+                        let still_same_observation =
+                            st.successes.get(&effective_account).is_some_and(|previous| {
+                                previous.windows.iter().any(|old| {
+                                    old["id"] == window["id"]
+                                        && old["origin"] == "cli"
+                                        && old["freshness"] == "stale"
+                                        && old["observedAt"] == window["observedAt"]
+                                })
+                            });
+                        if cached_after_failure || still_same_observation {
+                            window["freshness"] = json!("stale");
+                        }
                     }
                 }
-                let observed = fetched.windows.iter().filter_map(|w| timestamp(&w["observedAt"])).max().unwrap_or(now);
-                let verified = ticket.provider != Provider::Claude || st.verified_profiles.get(&effective_account)
-                    .is_some_and(|(fingerprint, _)| fingerprint == &effective_fingerprint);
-                let mut success = Success { fingerprint: effective_fingerprint.clone(), windows: fetched.windows, at: observed,
-                    partial_disabled: fetched.partial_error.is_some().then_some(fetched.disabled_ids) };
+                let observed = fetched
+                    .windows
+                    .iter()
+                    .filter_map(|w| timestamp(&w["observedAt"]))
+                    .max()
+                    .unwrap_or(now);
+                let verified = ticket.provider != Provider::Claude
+                    || st
+                        .verified_profiles
+                        .get(&effective_account)
+                        .is_some_and(|(fingerprint, _)| fingerprint == &effective_fingerprint);
+                let mut success = Success {
+                    fingerprint: effective_fingerprint.clone(),
+                    windows: fetched.windows,
+                    at: observed,
+                    partial_disabled: fetched.partial_error.is_some().then_some(fetched.disabled_ids),
+                };
                 if verified {
                     if !effective_opaque {
-                        success.retain_missing(st.successes.get(&effective_account), &self.store, ticket.provider, &effective_account);
-                    } else if let Some(previous) = st.successes.get(&effective_account).filter(|p| p.fingerprint == effective_fingerprint) {
-                        success.retain_missing(Some(previous), &self.store, ticket.provider, &effective_account);
+                        success.retain_missing(
+                            st.successes.get(&effective_account),
+                            &self.store,
+                            ticket.provider,
+                            &effective_account,
+                        );
+                    } else if let Some(previous) = st
+                        .successes
+                        .get(&effective_account)
+                        .filter(|p| p.fingerprint == effective_fingerprint)
+                    {
+                        success.retain_missing(
+                            Some(previous),
+                            &self.store,
+                            ticket.provider,
+                            &effective_account,
+                        );
                     }
                     if can_save && !effective_opaque {
-                        st.history_error = self.store.record_success(ticket.provider, &effective_account, &success.windows, &iso(observed)).err()
-                            .or_else(|| self.store.set_details(ticket.provider, &effective_account, email.as_deref(), org.as_deref(), plan.as_deref()).err());
+                        st.history_error = self
+                            .store
+                            .record_success(
+                                ticket.provider,
+                                &effective_account,
+                                &success.windows,
+                                &iso(observed),
+                            )
+                            .err()
+                            .or_else(|| {
+                                self.store
+                                    .set_details(
+                                        ticket.provider,
+                                        &effective_account,
+                                        email.as_deref(),
+                                        org.as_deref(),
+                                        plan.as_deref(),
+                                    )
+                                    .err()
+                            });
                     }
                     st.successes.insert(effective_account.clone(), success);
                 } else {
@@ -573,8 +922,7 @@ impl Backend {
                 if let Some(e) = fetched.partial_error {
                     if fetched.cli_failed {
                         st.error = Some(e);
-                        st.backoff_until = None;
-                        st.backoff_from_server = false;
+                        st.local_backoff_until = None;
                         st.failures = 0;
                     } else {
                         record_failure(st, e, tick, &effective_account);
@@ -582,16 +930,22 @@ impl Backend {
                 } else {
                     st.error = None;
                     st.failures = 0;
-                    st.backoff_until = None;
-                    st.backoff_from_server = false;
+                    st.local_backoff_until = None;
                 }
             }
             Err(e) => {
                 st.partial = false;
                 st.partial_cli_only = false;
                 // This observation remains stale across account switches and cached CLI replies.
-                for success in st.successes.get_mut(&ticket.account).into_iter().chain(st.unverified_usage.as_mut()) {
-                    for window in &mut success.windows { window["freshness"] = json!("stale"); }
+                for success in st
+                    .successes
+                    .get_mut(&ticket.account)
+                    .into_iter()
+                    .chain(st.unverified_usage.as_mut())
+                {
+                    for window in &mut success.windows {
+                        window["freshness"] = json!("stale");
+                    }
                 }
                 record_failure(st, e, tick, &ticket.account);
             }
@@ -607,10 +961,18 @@ impl Backend {
         if self.states[index(ticket.provider)].generation != ticket.generation {
             return None;
         }
-        active_login(&self.config, ticket.provider, self.pin(ticket.provider).as_deref())
-            .ok()
-            .flatten()
-            .filter(|l| slot(l) == ticket.account && crate::paths::same_path(&l.home, &ticket.home) && l.fingerprint == ticket.fingerprint)
+        active_login(
+            &self.config,
+            ticket.provider,
+            self.pin(ticket.provider).as_deref(),
+        )
+        .ok()
+        .flatten()
+        .filter(|l| {
+            slot(l) == ticket.account
+                && crate::paths::same_path(&l.home, &ticket.home)
+                && l.fingerprint == ticket.fingerprint
+        })
     }
 
     /// `agy -p /usage` may refresh the same account's OAuth token in Credential Manager during
@@ -624,22 +986,26 @@ impl Backend {
         {
             return None;
         }
-        active_login(&self.config, ticket.provider, self.pin(ticket.provider).as_deref())
-            .ok()
-            .flatten()
-            .filter(|l| {
-                if l.key.is_none() || !crate::paths::same_path(&l.home, &ticket.home) {
-                    return false;
-                }
-                let new_slot = slot(l);
-                if new_slot == ticket.account {
-                    return true;
-                }
-                ticket.account.starts_with("google:")
-                    && new_slot.starts_with("refresh:")
-                    && ticket.agy_refresh_hash.is_some()
-                    && l.agy_refresh_hash == ticket.agy_refresh_hash
-            })
+        active_login(
+            &self.config,
+            ticket.provider,
+            self.pin(ticket.provider).as_deref(),
+        )
+        .ok()
+        .flatten()
+        .filter(|l| {
+            if l.key.is_none() || !crate::paths::same_path(&l.home, &ticket.home) {
+                return false;
+            }
+            let new_slot = slot(l);
+            if new_slot == ticket.account {
+                return true;
+            }
+            ticket.account.starts_with("google:")
+                && new_slot.starts_with("refresh:")
+                && ticket.agy_refresh_hash.is_some()
+                && l.agy_refresh_hash == ticket.agy_refresh_hash
+        })
     }
 
     pub fn start_profile(&mut self, ticket: &Ticket) -> bool {
@@ -647,21 +1013,29 @@ impl Backend {
             return false;
         }
         let st = self.state(ticket.provider);
-        if st.profile_in_flight {
+        if st.profile_generation == Some(ticket.generation) {
             return false;
         }
-        st.profile_in_flight = true;
+        st.profile_generation = Some(ticket.generation);
         true
     }
 
     /// A late profile only updates the exact account/home/credential generation that requested it.
     pub fn finish_profile(&mut self, ticket: Ticket, result: Result<Value, FetchError>) -> bool {
-        self.state(ticket.provider).profile_in_flight = false;
+        let state = self.state(ticket.provider);
+        if state.profile_generation == Some(ticket.generation) {
+            state.profile_generation = None;
+        }
         let tick = self.config.clock.monotonic_ms();
         let Some(current) = self.ticket_login(&ticket) else {
             if let Err(error) = result {
-                if let Some(seconds) = error.retry_after {
-                    remember_hold(&mut self.state(ticket.provider).metadata_holds, &ticket.account, tick, seconds);
+                if let Some(seconds) = server_wait(&error, tick, 1) {
+                    remember_hold(
+                        &mut self.state(ticket.provider).metadata_holds,
+                        &ticket.account,
+                        tick,
+                        seconds,
+                    );
                 }
             }
             return false;
@@ -671,25 +1045,36 @@ impl Backend {
             Err(e) => {
                 let needs_identity = self.saving && ticket.opaque_agy();
                 if needs_identity {
-                    self.state(ticket.provider).identity_error = Some(M::agy_identity_check_failed(e.message.clone()));
+                    self.state(ticket.provider).identity_error =
+                        Some(M::agy_identity_check_failed(e.message.clone()));
                 }
-                remember_hold(&mut self.state(ticket.provider).metadata_holds, &ticket.account, tick, e.retry_after.unwrap_or(30));
+                remember_hold(
+                    &mut self.state(ticket.provider).metadata_holds,
+                    &ticket.account,
+                    tick,
+                    server_wait(&e, tick, 1).unwrap_or(30),
+                );
                 return needs_identity;
             }
         };
         self.state(ticket.provider).metadata_holds.remove(&ticket.account);
         if ticket.provider == Provider::Agy {
-            let Some(email) = account["email"].as_str() else { return false; };
+            let Some(email) = account["email"].as_str() else {
+                return false;
+            };
             let st = self.state(ticket.provider);
             let subject = account["subject"].as_str().filter(|s| !s.trim().is_empty());
             if ticket.opaque_agy() {
                 st.agy_alert_account = subject.map(|sub| crate::accounts::subject_key("google", &[sub]));
             }
             st.emails_looked_up.insert(ticket.account.clone());
-            st.details.entry(ticket.account.clone()).or_insert_with(|| json!({}))["email"] = json!(email);
+            st.details
+                .entry(ticket.account.clone())
+                .or_insert_with(|| json!({}))["email"] = json!(email);
             if self.saving {
                 if ticket.account.starts_with("refresh:") {
-                    let result = subject.ok_or(M::from(T::AgyNoAccountId))
+                    let result = subject
+                        .ok_or(M::from(T::AgyNoAccountId))
                         .and_then(|sub| self.store.confirm_agy_subject(&current, sub, email));
                     if let Err(error) = result {
                         let st = self.state(ticket.provider);
@@ -701,13 +1086,30 @@ impl Backend {
                         // Quota may have finished before userinfo. Promote only the reading of these exact bytes.
                         if let Some(details) = st.details.remove(&ticket.account) {
                             let plan = details["plan"].as_str();
-                            st.history_error = self.store.set_details(ticket.provider, &key, Some(email), None, plan).err();
+                            st.history_error = self
+                                .store
+                                .set_details(ticket.provider, &key, Some(email), None, plan)
+                                .err();
                             st.details.insert(key.clone(), details);
                         }
-                        if let Some(mut usage) = st.successes.remove(&ticket.account).filter(|s| s.fingerprint == ticket.fingerprint) {
+                        if let Some(mut usage) = st
+                            .successes
+                            .remove(&ticket.account)
+                            .filter(|s| s.fingerprint == ticket.fingerprint)
+                        {
                             if st.successes.get(&key).is_none_or(|known| usage.at >= known.at) {
-                                usage.retain_missing(st.successes.get(&key), &self.store, ticket.provider, &key);
-                                if let Err(e) = self.store.record_success(ticket.provider, &key, &usage.windows, &iso(usage.at)) {
+                                usage.retain_missing(
+                                    st.successes.get(&key),
+                                    &self.store,
+                                    ticket.provider,
+                                    &key,
+                                );
+                                if let Err(e) = self.store.record_success(
+                                    ticket.provider,
+                                    &key,
+                                    &usage.windows,
+                                    &iso(usage.at),
+                                ) {
                                     st.history_error = Some(e);
                                 }
                                 st.successes.insert(key.clone(), usage);
@@ -715,35 +1117,44 @@ impl Backend {
                         }
                         if st.error.is_some() && !st.partial {
                             if let Some(known) = st.successes.get_mut(&key) {
-                                for window in &mut known.windows { window["freshness"] = json!("stale"); }
+                                for window in &mut known.windows {
+                                    window["freshness"] = json!("stale");
+                                }
                             }
                         }
+                        st.inherit_hold(&key);
                         st.account = Some(key.clone());
                         st.agy_refresh_hash = current.agy_refresh_hash.clone();
-                        if st.attempt_account.as_ref() == Some(&ticket.account) { st.attempt_account = Some(key.clone()); }
+                        if st.attempt_account.as_ref() == Some(&ticket.account) {
+                            st.attempt_account = Some(key.clone());
+                        }
                         st.identity_error = None;
-                        if let Some(until) = st.server_holds.remove(&ticket.account) {
-                            let hold = st.server_holds.entry(key.clone()).or_default();
-                            *hold = (*hold).max(until);
+                        if st.in_flight.is_some() && st.pending.is_none() {
+                            st.pending = Some(false);
                         }
-                        if let Some(until) = st.server_holds.get(&key).copied() {
-                            if st.backoff_until.is_none_or(|b| until >= b) {
-                                st.backoff_until = Some(until);
-                                st.backoff_from_server = true;
-                            }
-                        }
-                        if st.in_flight && st.pending.is_none() { st.pending = Some(false); }
                     }
-                } else if let Err(e) = self.store.set_details(ticket.provider, &ticket.account, Some(email), None, None) {
+                } else if let Err(e) =
+                    self.store
+                        .set_details(ticket.provider, &ticket.account, Some(email), None, None)
+                {
                     self.state(ticket.provider).history_error = Some(e);
                 }
             }
             return true;
         }
-        let Some(mut login) = active_login(&self.config, ticket.provider, self.pin(ticket.provider).as_deref()).ok().flatten() else {
+        let Some(mut login) = active_login(
+            &self.config,
+            ticket.provider,
+            self.pin(ticket.provider).as_deref(),
+        )
+        .ok()
+        .flatten() else {
             return false;
         };
-        if !crate::paths::same_path(&login.home, &ticket.home) || login.fingerprint != ticket.fingerprint || slot(&login) != ticket.account {
+        if !crate::paths::same_path(&login.home, &ticket.home)
+            || login.fingerprint != ticket.fingerprint
+            || slot(&login) != ticket.account
+        {
             return false;
         }
         if !login.verify_claude_profile(&account) {
@@ -752,8 +1163,14 @@ impl Backend {
         let now = self.config.clock.monotonic_ms();
         let st = &mut self.states[index(ticket.provider)];
         st.profile_at.insert(ticket.account.clone(), now);
-        st.verified_profiles.insert(ticket.account.clone(), (ticket.fingerprint.clone(), account.clone()));
-        let details = st.details.entry(ticket.account.clone()).or_insert_with(|| json!({}));
+        st.verified_profiles.insert(
+            ticket.account.clone(),
+            (ticket.fingerprint.clone(), account.clone()),
+        );
+        let details = st
+            .details
+            .entry(ticket.account.clone())
+            .or_insert_with(|| json!({}));
         if let Some(fields) = account.as_object() {
             for (k, v) in fields {
                 if !matches!(k.as_str(), "accountId" | "organizationId") {
@@ -763,18 +1180,32 @@ impl Backend {
         }
         let newly_verified = st.unverified_usage.take();
         if let Some(mut usage) = newly_verified {
-            usage.retain_missing(st.successes.get(&ticket.account), &self.store, ticket.provider, &ticket.account);
+            usage.retain_missing(
+                st.successes.get(&ticket.account),
+                &self.store,
+                ticket.provider,
+                &ticket.account,
+            );
             st.successes.insert(ticket.account.clone(), usage);
             if self.saving {
                 let usage = &self.states[index(ticket.provider)].successes[&ticket.account];
-                let saved = self.store.capture_with_history(&login, Some((&usage.windows, usage.at)));
+                let saved = self
+                    .store
+                    .capture_with_history(&login, Some((&usage.windows, usage.at)));
                 let result = match saved {
                     Ok(true) => Ok(()),
-                    Ok(false) => self.store.record_success(ticket.provider, &ticket.account, &usage.windows, &iso(usage.at)),
+                    Ok(false) => self.store.record_success(
+                        ticket.provider,
+                        &ticket.account,
+                        &usage.windows,
+                        &iso(usage.at),
+                    ),
                     Err(e) => Err(e),
                 };
                 if let Err(e) = result {
-                    if !crate::accounts::is_unsettled(&e) { self.state(ticket.provider).history_error = Some(e); }
+                    if !crate::accounts::is_unsettled(&e) {
+                        self.state(ticket.provider).history_error = Some(e);
+                    }
                 }
             }
         } else if self.saving {
@@ -785,22 +1216,33 @@ impl Backend {
             }
         }
         if self.saving {
-            let error = self.store.set_details(ticket.provider, &ticket.account, account["email"].as_str(), account["organization"].as_str(), account["plan"].as_str()).err();
-            if error.is_some() { self.state(ticket.provider).history_error = error; }
+            let error = self
+                .store
+                .set_details(
+                    ticket.provider,
+                    &ticket.account,
+                    account["email"].as_str(),
+                    account["organization"].as_str(),
+                    account["plan"].as_str(),
+                )
+                .err();
+            if error.is_some() {
+                self.state(ticket.provider).history_error = error;
+            }
         }
         true
     }
 
     /// Lookups without the scheduler (tests, simple callers): all providers, then a snapshot.
     pub fn refresh_now(&mut self, force: bool) -> Value {
-        let jobs: Vec<_> = Provider::ALL.iter().filter_map(|p| self.begin(*p, force)).collect();
+        let jobs = self.begin_batch(&self.visible_providers(), Refresh::Requested(force));
         let (http, config) = (self.http.clone(), self.config.clone());
         let results: Vec<_> = std::thread::scope(|s| {
             let handles: Vec<_> = jobs
                 .into_iter()
                 .map(|(job, ticket)| {
                     let (http, config) = (&http, &config);
-                    s.spawn(move || (crate::live::fetch_guarded(http.as_ref(), config, &job, config.clock.now_ms()), ticket))
+                    s.spawn(move || (ticket.fetch(http.as_ref(), config, &job), ticket))
                 })
                 .collect();
             handles.into_iter().filter_map(|h| h.join().ok()).collect()
@@ -827,15 +1269,20 @@ impl Backend {
             let pin = self.pin(provider);
             let mut read = active_login(&self.config, provider, pin.as_deref());
             if let Ok(Some(l)) = &mut read {
-                if let Some((fingerprint, profile)) = self.states[index(provider)].verified_profiles.get(&slot(l)) {
+                if let Some((fingerprint, profile)) =
+                    self.states[index(provider)].verified_profiles.get(&slot(l))
+                {
                     if fingerprint == &l.fingerprint {
                         l.verify_claude_profile(profile);
                     }
                 }
             }
             let login = read.as_ref().ok().and_then(|l| l.as_ref());
-            let active = login.map(|l| l.home.clone()).or_else(|| active_home(&self.config, provider, pin.as_deref()));
-            let mut actions = crate::accounts::account_actions(&self.config, provider, active.as_deref(), login);
+            let active = login
+                .map(|l| l.home.clone())
+                .or_else(|| active_home(&self.config, provider, pin.as_deref()));
+            let mut actions =
+                crate::accounts::account_actions(&self.config, provider, active.as_deref(), login);
             if read.is_err() {
                 // Removal must be able to rule out deleting the current account.
                 actions.remove = false;
@@ -849,29 +1296,48 @@ impl Backend {
             note_account(&mut self.states[index(provider)], key.as_deref(), login);
             let mut storage_error = None;
             if awaiting_backup {
-                storage_error = Some(self.states[index(provider)].identity_error.clone().unwrap_or_else(|| {
-                    if self.config.userinfo_url.is_some() && self.config.live_usage {
-                        T::AgyWaitingForIdentity.into()
-                    } else { T::AgyIdentityOffline.into() }
-                }));
+                storage_error = Some(
+                    self.states[index(provider)]
+                        .identity_error
+                        .clone()
+                        .unwrap_or_else(|| {
+                            if self.config.userinfo_url.is_some() && self.config.live_usage {
+                                T::AgyWaitingForIdentity.into()
+                            } else {
+                                T::AgyIdentityOffline.into()
+                            }
+                        }),
+                );
             } else if let (true, Some(l)) = (self.saving && actions.save, login) {
                 if let Some(account_key) = l.key.as_deref() {
                     // "Just changed" is not an error: it is saved on a later snapshot.
-                    let history = self.states[index(provider)].successes.get(&slot(l)).filter(|s| s.fingerprint == l.fingerprint
-                        && !(provider == Provider::Agy && account_key.starts_with("refresh:")))
+                    let history = self.states[index(provider)]
+                        .successes
+                        .get(&slot(l))
+                        .filter(|s| {
+                            s.fingerprint == l.fingerprint
+                                && !(provider == Provider::Agy && account_key.starts_with("refresh:"))
+                        })
                         .map(|s| (s.windows.as_slice(), s.at));
                     let capture = self.store.capture_with_history(l, history).and_then(|created| {
                         if created {
                             if let Some(details) = self.states[index(provider)].details.get(&slot(l)) {
-                                self.store.set_details(provider, account_key, details["email"].as_str(),
-                                    details["organization"].as_str(), details["plan"].as_str())?;
+                                self.store.set_details(
+                                    provider,
+                                    account_key,
+                                    details["email"].as_str(),
+                                    details["organization"].as_str(),
+                                    details["plan"].as_str(),
+                                )?;
                             }
                         }
                         Ok(())
                     });
                     if let Err(e) = capture {
+                        let state = &self.states[index(provider)];
                         let waiting_claude_profile = matches!(e, M::Text(T::VerifyClaudeBeforeSaving))
-                            && (self.states[index(provider)].profile_in_flight || self.states[index(provider)].in_flight);
+                            && (state.profile_generation == Some(state.generation)
+                                || state.in_flight.is_some());
                         if !crate::accounts::is_unsettled(&e) && !waiting_claude_profile {
                             storage_error = Some(e);
                         }
@@ -887,7 +1353,10 @@ impl Backend {
             let entries = match self.store.entries(provider) {
                 Ok(entries) => entries,
                 Err(e) => {
-                    st.storage_error = Some(match st.storage_error.take() { Some(other) => M::joined(other, e), None => e });
+                    st.storage_error = Some(match st.storage_error.take() {
+                        Some(other) => M::joined(other, e),
+                        None => e,
+                    });
                     vec![]
                 }
             };
@@ -902,30 +1371,61 @@ impl Backend {
                     windows = s
                         .windows
                         .iter()
-                        .map(|w| with_freshness(w, w["source"].as_str().unwrap_or("live"), freshness(w, timestamp(&w["observedAt"]).unwrap_or(s.at), now, interval, w["freshness"] == "stale", false)))
+                        .map(|w| {
+                            with_freshness(
+                                w,
+                                w["source"].as_str().unwrap_or("live"),
+                                freshness(
+                                    w,
+                                    timestamp(&w["observedAt"]).unwrap_or(s.at),
+                                    now,
+                                    interval,
+                                    w["freshness"] == "stale",
+                                    false,
+                                ),
+                            )
+                        })
                         .collect();
                     last_success = Some(s.at);
                 } else if let Some(saved) = saved.as_ref().filter(|s| !s.windows.is_empty()) {
                     // Nothing this run yet: the last reading saved for this account, marked as such.
-                    let at = saved.checked_at.as_ref().and_then(|t| timestamp(&json!(t))).unwrap_or(0);
+                    let at = saved
+                        .checked_at
+                        .as_ref()
+                        .and_then(|t| timestamp(&json!(t)))
+                        .unwrap_or(0);
                     windows = local_windows(saved, provider, now, interval);
                     last_success = Some(at);
                 }
             }
             // The active windows include disk history when the first live lookup failed.
             // A request begun after a boundary already covers it, even if the server repeats it.
-            st.next_reset_at = windows.iter().filter_map(|w| timestamp(&w["resetsAt"]))
-                .filter(|reset| Some(*reset) > st.last_attempt_at).min();
+            st.next_reset_at = windows
+                .iter()
+                .filter_map(|w| timestamp(&w["resetsAt"]))
+                .filter(|reset| Some(*reset) > st.last_attempt_at)
+                .min();
             let mut account = json!({});
             if let Some(l) = login {
-                for (field, value) in [("email", &l.email), ("plan", &l.plan), ("tier", &l.tier), ("organization", &l.organization)] {
+                for (field, value) in [
+                    ("email", &l.email),
+                    ("plan", &l.plan),
+                    ("tier", &l.tier),
+                    ("organization", &l.organization),
+                ] {
                     if let Some(v) = value {
                         account[field] = json!(v);
                     }
                 }
-                if let Some(d) = key.as_ref().and_then(|k| st.details.get(k)).and_then(|d| d.as_object()) {
+                if let Some(d) = key
+                    .as_ref()
+                    .and_then(|k| st.details.get(k))
+                    .and_then(|d| d.as_object())
+                {
                     for (k, v) in d {
-                        if account[k].is_null() || (k == "plan" && v.as_str().is_some_and(|s| !s.trim().is_empty())) {
+                        if account[k].is_null()
+                            || (k == "plan" && v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                        {
                             account[k] = v.clone();
                         }
                     }
@@ -935,9 +1435,9 @@ impl Backend {
                 account["email"] = json!(T::ApiKey.get());
             }
             let anonymous_usage = st.unverified_usage.is_some();
-            let fetch_state = if st.in_flight {
+            let fetch_state = if st.in_flight.is_some() {
                 "loading"
-            } else if st.backoff_until.is_some_and(|t| t > tick) {
+            } else if st.backoff_until().is_some_and(|t| t > tick) {
                 "backoff"
             } else {
                 "idle"
@@ -950,12 +1450,21 @@ impl Backend {
                 _ => "ok",
             };
             let localize_windows = |rows: &mut [Value]| {
-                for row in rows { crate::i18n::window::localize(row, provider, crate::i18n::current()); }
+                for row in rows {
+                    crate::i18n::window::localize(row, provider, crate::i18n::current());
+                }
             };
-            let accounts: Vec<Value> = entries.iter()
+            let accounts: Vec<Value> = entries
+                .iter()
                 .map(|e| match e {
                     Entry::Ok(s) => {
-                        let mut account = summary(s, login.and_then(|l| l.key.as_deref()) == Some(s.key.as_str()));
+                        let current = login.and_then(|l| l.key.as_deref()) == Some(s.key.as_str());
+                        let mut account = summary(s, current);
+                        if !current && self.saving {
+                            if let Some(reason) = st.saved.error(s) {
+                                account["checkError"] = json!(reason);
+                            }
+                        }
                         localize_api_key(&mut account);
                         let mut history = local_windows(s, provider, now, interval);
                         normalize_history_ids(&mut history, &windows);
@@ -967,9 +1476,16 @@ impl Backend {
                 })
                 .collect();
             let st = &self.states[index(provider)];
-            let alert_account = login.filter(|_| !anonymous_usage).and_then(|l| l.key.as_deref()).and_then(|id| {
-                if provider == Provider::Agy && id.starts_with("refresh:") { st.agy_alert_account.as_deref() } else { Some(id) }
-            });
+            let alert_account = login
+                .filter(|_| !anonymous_usage)
+                .and_then(|l| l.key.as_deref())
+                .and_then(|id| {
+                    if provider == Provider::Agy && id.starts_with("refresh:") {
+                        st.agy_alert_account.as_deref()
+                    } else {
+                        Some(id)
+                    }
+                });
             localize_windows(&mut windows);
             let homes = self.config.homes(provider);
             let cli_running = if self.config.auto_discover {
@@ -977,7 +1493,11 @@ impl Backend {
             } else {
                 false
             };
-            let auth_error = if auth_state == "unidentified" { Some(T::UnknownAccountSignIn.into()) } else { st.read_error.clone() };
+            let auth_error = if auth_state == "unidentified" {
+                Some(T::UnknownAccountSignIn.into())
+            } else {
+                st.read_error.clone()
+            };
             providers.push(json!({
                 "provider": provider.id(),
                 "label": provider.label(),
@@ -1001,11 +1521,11 @@ impl Backend {
                 "fetchState": fetch_state,
                 "lastAttemptAt": st.last_attempt_at.map(iso),
                 "lastSuccessAt": last_success.filter(|t| *t > 0).map(iso),
-                "retryAt": st.backoff_until.filter(|t| *t > tick).map(|t| iso(now.saturating_add(t.saturating_sub(tick)).min(chrono::DateTime::<chrono::Utc>::MAX_UTC.timestamp_millis()))),
+                "retryAt": st.backoff_until().filter(|t| *t > tick).map(|t| iso(now.saturating_add(t.saturating_sub(tick)).min(chrono::DateTime::<chrono::Utc>::MAX_UTC.timestamp_millis()))),
                 "error": st.error,
                 "storageError": st.storage_error,
                 "recoveryPending": self.store.recovery_pending(provider),
-                "checkingSavedAccounts": self.checking_saved[index(provider)] || (self.saving && st.checking_current_saved),
+                "checkingSavedAccounts": self.saving && (st.saved.running() || st.checking_current_saved),
                 "resetAlertsPaused": st.automatic_refresh_blocked()
                     && st.error.as_ref().is_some_and(|e| matches!(e.code.as_str(), "expired" | "auth")),
                 "cliRunning": cli_running,
@@ -1056,12 +1576,19 @@ impl Backend {
 
     fn replace_error_notice(&mut self, source: &str, error: Option<M>) {
         self.notices.retain(|n| n.source.as_deref() != Some(source));
-        if let Some(message) = error { self.push_notice("error", Some(source), message); }
+        if let Some(message) = error {
+            self.push_notice("error", Some(source), message);
+        }
     }
 
     fn push_notice(&mut self, level: &'static str, source: Option<&str>, message: M) {
         self.next_notice_id += 1;
-        self.notices.push(Notice { id: self.next_notice_id, level, source: source.map(str::to_owned), message });
+        self.notices.push(Notice {
+            id: self.next_notice_id,
+            level,
+            source: source.map(str::to_owned),
+            message,
+        });
     }
 
     pub fn dismiss_notices(&mut self, ids: Option<&[u64]>) {
@@ -1077,26 +1604,44 @@ impl Backend {
         self.switch_from(provider, key, None)
     }
 
-    pub fn switch_from(&mut self, provider: Provider, key: &str, expected: Option<&crate::accounts::ExpectedLogin>) -> Result<(), SwitchError> {
+    pub fn switch_from(
+        &mut self,
+        provider: Provider,
+        key: &str,
+        expected: Option<&crate::accounts::ExpectedLogin>,
+    ) -> Result<(), SwitchError> {
         if !self.saving {
-            return Err(SwitchError { message: T::SavingOff.into(), recovery_needed: false });
+            return Err(SwitchError {
+                message: T::SavingOff.into(),
+                recovery_needed: false,
+            });
         }
         let pin = self.pin(provider);
         self.rediscover();
         if provider == Provider::Agy {
-            let current = active_login(&self.config, provider, pin.as_deref()).map_err(|message| SwitchError { message, recovery_needed: false })?;
+            let current =
+                active_login(&self.config, provider, pin.as_deref()).map_err(|message| SwitchError {
+                    message,
+                    recovery_needed: false,
+                })?;
             if self.awaiting_agy_backup(current.as_ref()) {
-                return Err(SwitchError { message: T::AgyVerifyBeforeSwitch.into(), recovery_needed: false });
+                return Err(SwitchError {
+                    message: T::AgyVerifyBeforeSwitch.into(),
+                    recovery_needed: false,
+                });
             }
         }
         let verified_claude = if provider == Provider::Claude {
-            active_login(&self.config, provider, pin.as_deref()).ok().flatten().and_then(|l| {
-                self.states[index(provider)]
-                    .verified_profiles
-                    .get(&slot(&l))
-                    .filter(|(fp, _)| fp == &l.fingerprint)
-                    .cloned()
-            })
+            active_login(&self.config, provider, pin.as_deref())
+                .ok()
+                .flatten()
+                .and_then(|l| {
+                    self.states[index(provider)]
+                        .verified_profiles
+                        .get(&slot(&l))
+                        .filter(|(fp, _)| fp == &l.fingerprint)
+                        .cloned()
+                })
         } else {
             None
         };
@@ -1106,7 +1651,9 @@ impl Backend {
             key,
             pin.as_deref(),
             expected,
-            verified_claude.as_ref().map(|(fp, profile)| (fp.as_str(), profile)),
+            verified_claude
+                .as_ref()
+                .map(|(fp, profile)| (fp.as_str(), profile)),
         );
         if result.is_ok() {
             let st = self.state(provider);
@@ -1117,8 +1664,8 @@ impl Backend {
             st.partial = false;
             st.partial_cli_only = false;
             st.error = None;
-            st.backoff_until = st.server_holds.get(key).copied();
-            st.backoff_from_server = st.backoff_until.is_some();
+            st.local_backoff_until = None;
+            st.saved.forget(key);
             st.failures = 0;
         }
         result
@@ -1142,89 +1689,32 @@ impl Backend {
         Ok(())
     }
 
-    /// Refresh the active CLI session from the saved accounts view. Its normal lookup
-    /// persists the observation and verifies the current login before accepting results.
-    pub fn begin_current_saved_check(&mut self, provider: Provider) -> Option<(Job, Ticket)> {
-        if !self.remote_enabled || !self.saving { return None; }
-        if self.states[index(provider)].in_flight {
-            self.state(provider).checking_current_saved = true;
-            return None;
-        }
-        let job = self.begin(provider, true)?;
-        self.state(provider).checking_current_saved = true;
-        Some(job)
-    }
-
-    /// Active account key currently being refreshed in flight for `provider`, if any.
-    pub fn active_in_flight_key(&self, provider: Provider) -> Option<&str> {
-        let st = &self.states[index(provider)];
-        if st.in_flight { st.attempt_account.as_deref() } else { None }
-    }
-
-    /// Build read-only quota jobs for all saved readable accounts of `provider`.
-    pub fn begin_saved_accounts_check(&mut self, provider: Provider) -> Vec<(String, Job)> {
-        self.begin_saved_accounts_check_except(provider, None)
-    }
-
-    /// Build read-only quota jobs for saved readable accounts of `provider`,
-    /// optionally excluding one account key (e.g., an active account already being refreshed).
-    pub fn begin_saved_accounts_check_except(&mut self, provider: Provider, skip_key: Option<&str>) -> Vec<(String, Job)> {
-        if !self.remote_enabled || !self.saving || self.checking_saved[index(provider)] {
-            return vec![];
-        }
-        self.rediscover();
-        let Ok(entries) = self.store.entries(provider) else { return vec![]; };
-        let mut jobs = Vec::new();
-        for entry in entries {
-            let Entry::Ok(snap) = entry else { continue };
-            if skip_key == Some(snap.key.as_str()) {
-                continue;
-            }
-            if let Ok(Some(login)) = self.store.saved_login(provider, &snap.key) {
-                if login.token.is_some() && !login.expired {
-                    jobs.push((snap.key.clone(), crate::live::job_for_saved(&login)));
-                }
-            }
-        }
-        if !jobs.is_empty() {
-            self.checking_saved[index(provider)] = true;
-        }
-        jobs
-    }
-
-    pub fn finish_saved_accounts_check(&mut self, provider: Provider, results: Vec<(String, Result<Fetched, FetchError>)>) {
-        self.checking_saved[index(provider)] = false;
-        if !self.saving {
-            return;
-        }
-        let now = self.config.clock.now_ms();
-        for (key, result) in results {
-            let Ok(fetched) = result else { continue };
-            if fetched.windows.is_empty() { continue; }
-            if self.store.get(provider, &key).is_none() { continue; }
-            let observed = fetched.windows.iter().filter_map(|w| timestamp(&w["observedAt"])).max().unwrap_or(now);
-            let _ = self.store.record_success(provider, &key, &fetched.windows, &iso(observed));
-            let plan = fetched.account["plan"].as_str();
-            let email = fetched.account["email"].as_str();
-            let org = fetched.account["organization"].as_str();
-            if plan.is_some() || email.is_some() || org.is_some() {
-                let _ = self.store.set_details(provider, &key, email, org, plan);
-            }
-        }
-    }
-
     pub fn remove(&mut self, provider: Provider, id: &str) -> Result<(), M> {
         self.remove_from(provider, id, None)
     }
 
-    pub fn remove_from(&mut self, provider: Provider, id: &str, expected: Option<&crate::accounts::ExpectedLogin>) -> Result<(), M> {
+    pub fn remove_from(
+        &mut self,
+        provider: Provider,
+        id: &str,
+        expected: Option<&crate::accounts::ExpectedLogin>,
+    ) -> Result<(), M> {
         self.rediscover();
-        let (_, login) = crate::accounts::command_source_for_remove(&self.config, provider, self.pin(provider).as_deref(), expected)?;
-        let current = login.map(|mut l| l.key.take().ok_or(T::UnknownAccountDelete)).transpose()?;
+        let (_, login) = crate::accounts::command_source_for_remove(
+            &self.config,
+            provider,
+            self.pin(provider).as_deref(),
+            expected,
+        )?;
+        let current = login
+            .map(|mut l| l.key.take().ok_or(T::UnknownAccountDelete))
+            .transpose()?;
         if current.as_deref() == Some(id) {
             return Err(T::CannotDeleteCurrent.into());
         }
-        self.store.remove(provider, id, current.as_deref())
+        self.store.remove(provider, id, current.as_deref())?;
+        self.state(provider).saved.forget(id);
+        Ok(())
     }
 
     /// Use one CLI folder for `provider` (None: the most recently written one).
@@ -1234,8 +1724,17 @@ impl Backend {
                 self.pins.remove(&provider);
             }
             Some(h) => {
-                let found = self.config.homes(provider).iter().find(|p| crate::paths::same_display(&display(p), h)).cloned()
-                    .or_else(|| (provider == Provider::Agy).then(|| self.config.resolve_pinned_agy(std::path::Path::new(h))).flatten())
+                let found = self
+                    .config
+                    .homes(provider)
+                    .iter()
+                    .find(|p| crate::paths::same_display(&display(p), h))
+                    .cloned()
+                    .or_else(|| {
+                        (provider == Provider::Agy)
+                            .then(|| self.config.resolve_pinned_agy(std::path::Path::new(h)))
+                            .flatten()
+                    })
                     .ok_or(T::FolderMissing)?;
                 self.pins.insert(provider, found);
             }
@@ -1272,11 +1771,13 @@ impl Backend {
                 "recoveryPending": p["recoveryPending"],
             }));
         }
-        let migration = self.last_migration.as_ref().map(|m| json!({
-            "moved": m.moved,
-            "keptNewer": m.kept_newer,
-            "failed": m.failed,
-        }));
+        let migration = self.last_migration.as_ref().map(|m| {
+            json!({
+                "moved": m.moved,
+                "keptNewer": m.kept_newer,
+                "failed": m.failed,
+            })
+        });
         json!({
             "accountSaving": self.saving,
             "savedLogins": self.store.count().ok(),
@@ -1288,10 +1789,26 @@ impl Backend {
 
 fn remember_hold(holds: &mut HashMap<String, i64>, account: &str, now: i64, seconds: u64) -> i64 {
     holds.retain(|_, until| *until > now);
-    let wait = seconds.min(MAX_SERVER_HOLD_SECS).saturating_mul(1000).min(i64::MAX as u64) as i64;
+    let wait = seconds
+        .min(MAX_SERVER_HOLD_SECS)
+        .saturating_mul(1000)
+        .min(i64::MAX as u64) as i64;
     let until = holds.entry(account.to_owned()).or_default();
     *until = (*until).max(now.saturating_add(wait));
     *until
+}
+
+fn retry_delay_ms(now: i64, failures: u32) -> i64 {
+    let base = (BACKOFF_START_MS << failures.saturating_sub(1).min(5)).min(BACKOFF_MAX_MS);
+    (base + now.rem_euclid(1000) * base / 5000).min(BACKOFF_MAX_MS)
+}
+
+/// A 429 without a usable Retry-After is still a server throttle. A manual
+/// click or a batch lookup must not turn it into an immediate retry.
+fn server_wait(error: &FetchError, now: i64, failures: u32) -> Option<u64> {
+    error.retry_after.filter(|s| *s > 0).or_else(|| {
+        (error.code == "rate_limited").then(|| (retry_delay_ms(now, failures) as u64).div_ceil(1000))
+    })
 }
 
 fn record_failure(st: &mut ProviderState, e: FetchError, now: i64, account: &str) {
@@ -1300,18 +1817,15 @@ fn record_failure(st: &mut ProviderState, e: FetchError, now: i64, account: &str
     }
     if e.retryable {
         st.failures = st.failures.saturating_add(1);
-        let (until, from_server) = match e.retry_after {
-            Some(seconds) if seconds > 0 => (remember_hold(&mut st.server_holds, account, now, seconds), true),
-            _ => {
-                let base = (BACKOFF_START_MS << (st.failures - 1).min(5)).min(BACKOFF_MAX_MS);
-                (now.saturating_add((base + now.rem_euclid(1000) * base / 5000).min(BACKOFF_MAX_MS)), false)
+        st.local_backoff_until = match server_wait(&e, now, st.failures) {
+            Some(seconds) => {
+                remember_hold(&mut st.server_holds, account, now, seconds);
+                None
             }
+            None => Some(now.saturating_add(retry_delay_ms(now, st.failures))),
         };
-        st.backoff_until = Some(until);
-        st.backoff_from_server = from_server;
     } else {
-        st.backoff_until = None;
-        st.backoff_from_server = false;
+        st.local_backoff_until = None;
     }
     st.error = Some(e);
 }
@@ -1347,6 +1861,13 @@ fn note_account(st: &mut ProviderState, key: Option<&str>, login: Option<&Login>
     let account_changed = (st.account.as_deref() != key && !same_opaque_refresh) || home_changed;
     let revision = login.map(|l| format!("{}:{}", display(&l.home), l.fingerprint));
     if account_changed || st.login_revision != revision {
+        if let Some(key) = key {
+            st.saved.forget(key);
+            if same_opaque_refresh {
+                st.inherit_hold(key);
+            }
+        }
+        st.last_resume_tick = None;
         st.next_reset_at = None;
         st.last_attempt_at = None;
         st.last_attempt_tick = None;
@@ -1367,8 +1888,7 @@ fn note_account(st: &mut ProviderState, key: Option<&str>, login: Option<&Login>
             st.account_generation += 1;
         }
         st.error = None;
-        st.backoff_until = key.and_then(|k| st.server_holds.get(k).copied());
-        st.backoff_from_server = st.backoff_until.is_some();
+        st.local_backoff_until = None;
         st.failures = 0;
     }
 }
@@ -1380,47 +1900,84 @@ fn localize_api_key(account: &mut Value) {
 }
 
 fn stored_window_minutes(row: &Value, provider: Provider) -> Option<i64> {
-    if let Some(minutes) = row["windowMinutes"].as_i64().filter(|n| *n > 0) { return Some(minutes); }
+    if let Some(minutes) = row["windowMinutes"].as_i64().filter(|n| *n > 0) {
+        return Some(minutes);
+    }
     let id = row["id"].as_str()?;
     let parts = row["labelParts"].as_array();
     match provider {
         Provider::Claude => crate::live::claude_minutes(id.split(':').next()?).or_else(|| {
             match parts?.first()?["term"].as_str()? {
                 "FiveHours" => Some(300),
-                "SevenDays" | "WeeklyAll" | "WeeklyOpus" | "WeeklySonnet" | "WeeklyApps" | "WeeklyCowork" => Some(10080),
+                "SevenDays" | "WeeklyAll" | "WeeklyOpus" | "WeeklySonnet" | "WeeklyApps" | "WeeklyCowork" => {
+                    Some(10080)
+                }
                 _ => None,
             }
         }),
         Provider::Agy => {
-            let period = parts.and_then(|p| p.last()).and_then(|term| term["term"].as_str());
+            let period = parts
+                .and_then(|p| p.last())
+                .and_then(|term| term["term"].as_str());
             let bucket = crate::agy::bucket_minutes(id);
-            let label = match period { Some("FiveHours") => Some(300), Some("SevenDays") => Some(10080), _ => None };
-            if bucket.is_some() && label.is_some() && bucket != label { None } else { bucket.or(label) }
+            let label = match period {
+                Some("FiveHours") => Some(300),
+                Some("SevenDays") => Some(10080),
+                _ => None,
+            };
+            if bucket.is_some() && label.is_some() && bucket != label {
+                None
+            } else {
+                bucket.or(label)
+            }
         }
         Provider::Codex => parts?.last()?["period"].as_i64().filter(|n| *n > 0),
     }
 }
 
-fn local_windows(saved: &crate::accounts::Snapshot, provider: Provider, now: i64, interval: u64) -> Vec<Value> {
-    let checked = saved.checked_at.as_ref().and_then(|t| timestamp(&json!(t))).unwrap_or(0);
-    saved.windows.iter().filter(|w| w["id"].is_string() && w["label"].is_string() && w["utilization"].as_f64().is_some_and(|v| (0.0..=100.0).contains(&v)))
+fn local_windows(
+    saved: &crate::accounts::Snapshot,
+    provider: Provider,
+    now: i64,
+    interval: u64,
+) -> Vec<Value> {
+    let checked = saved
+        .checked_at
+        .as_ref()
+        .and_then(|t| timestamp(&json!(t)))
+        .unwrap_or(0);
+    saved
+        .windows
+        .iter()
+        .filter(|w| {
+            w["id"].is_string()
+                && w["label"].is_string()
+                && w["utilization"]
+                    .as_f64()
+                    .is_some_and(|v| (0.0..=100.0).contains(&v))
+        })
         .map(|w| {
             let mut item = w.clone();
             for field in ["observedAt", "resetsAt", "cycleEnd"] {
-                let valid = timestamp(&w[field]).filter(|t| chrono::DateTime::from_timestamp_millis(*t).is_some());
+                let valid =
+                    timestamp(&w[field]).filter(|t| chrono::DateTime::from_timestamp_millis(*t).is_some());
                 item[field] = json!(valid.map(iso));
             }
             // Claude and agy return absolute deadlines. Codex can also report a countdown.
             if provider != Provider::Codex && item["cycleEnd"].is_null() {
                 item["cycleEnd"] = item["resetsAt"].clone();
             }
-            if item["resetsAt"].is_null() { item["resetsAt"] = item["cycleEnd"].clone(); }
+            if item["resetsAt"].is_null() {
+                item["resetsAt"] = item["cycleEnd"].clone();
+            }
             item["windowMinutes"] = json!(stored_window_minutes(w, provider));
             if !matches!(item["origin"].as_str(), Some("api" | "cli")) {
                 item.as_object_mut().unwrap().remove("origin");
             }
             if let Some(ids) = item.get_mut("legacyIds") {
-                if let Some(aliases) = ids.as_array_mut() { aliases.retain(Value::is_string); }
+                if let Some(aliases) = ids.as_array_mut() {
+                    aliases.retain(Value::is_string);
+                }
                 if ids.as_array().is_none_or(Vec::is_empty) {
                     item.as_object_mut().unwrap().remove("legacyIds");
                 }
@@ -1428,16 +1985,22 @@ fn local_windows(saved: &crate::accounts::Snapshot, provider: Provider, now: i64
             let at = timestamp(&item["observedAt"]).unwrap_or(checked);
             let state = freshness(&item, at, now, interval, false, true);
             with_freshness(&item, "local", state)
-        }).collect()
+        })
+        .collect()
 }
 
 fn normalize_history_ids(history: &mut [Value], windows: &[Value]) {
     // Never collapse two saved readings or match a different period.
-    let resolved: Vec<_> = history.iter().map(|row| {
-        let current = crate::live::window_for_id(windows, row["id"].as_str()?)?;
-        if current["label"] != row["label"] || current["windowMinutes"] != row["windowMinutes"] { return None; }
-        current["id"].as_str().map(str::to_owned)
-    }).collect();
+    let resolved: Vec<_> = history
+        .iter()
+        .map(|row| {
+            let current = crate::live::window_for_id(windows, row["id"].as_str()?)?;
+            if current["label"] != row["label"] || current["windowMinutes"] != row["windowMinutes"] {
+                return None;
+            }
+            current["id"].as_str().map(str::to_owned)
+        })
+        .collect();
     let mut counts = HashMap::new();
     for (row, mapped) in history.iter().zip(&resolved) {
         if let Some(id) = mapped.as_deref().or_else(|| row["id"].as_str()) {
@@ -1445,7 +2008,9 @@ fn normalize_history_ids(history: &mut [Value], windows: &[Value]) {
         }
     }
     for (row, id) in history.iter_mut().zip(resolved) {
-        if let Some(id) = id.filter(|id| counts.get(id) == Some(&1)) { row["id"] = json!(id); }
+        if let Some(id) = id.filter(|id| counts.get(id) == Some(&1)) {
+            row["id"] = json!(id);
+        }
     }
 }
 
@@ -1462,296 +2027,4 @@ pub fn mask_email(email: &str) -> String {
 }
 
 #[cfg(test)]
-mod regression_tests {
-    use super::*;
-
-    #[test]
-    fn resume_requires_consent_an_interval_and_provider_opt_in() {
-        let root = tempfile::tempdir().unwrap();
-        let mut backend = Backend::new(test_codex_config(root.path()), Arc::new(TokenMockHttp::new(&[])));
-        let provider = Provider::Codex;
-        backend.remote_enabled = false;
-        assert!(!backend.auto_poll_enabled(provider));
-        backend.remote_enabled = true;
-        backend.interval_secs = 0;
-        assert!(!backend.auto_poll_enabled(provider));
-        backend.interval_secs = 60;
-        backend.polling_disabled.insert(provider);
-        assert!(!backend.auto_poll_enabled(provider));
-        assert!(backend.auto_poll_enabled(Provider::Claude));
-        backend.polling_disabled.remove(&provider);
-        assert!(backend.auto_poll_enabled(provider));
-    }
-
-    #[test]
-    fn resume_retries_an_enabled_provider_without_a_scheduled_deadline() {
-        let root = tempfile::tempdir().unwrap();
-        let cfg = test_codex_config(root.path());
-        let provider = Provider::Codex;
-        let auth = json!({"tokens":{"account_id":"fixture-account","access_token":"fixture-token"}});
-        std::fs::write(cfg.codex[0].join("auth.json"), auth.to_string()).unwrap();
-        let mut backend = Backend::new(cfg, Arc::new(TokenMockHttp::new(&[])));
-        let (_, mut ticket) = backend.begin_for(provider, Refresh::Requested(true)).unwrap();
-        for code in ["disabled", "auth", "expired"] {
-            backend.finish(ticket, Err(FetchError::new(code, "fixture", false)));
-            assert_eq!(backend.schedule(provider).0, None, "{code}");
-            assert!(backend.auto_poll_enabled(provider), "{code}");
-            (_, ticket) = backend.begin_for(provider, Refresh::Requested(true)).unwrap();
-        }
-    }
-
-    #[test]
-    fn manual_refresh_distinguishes_an_unreadable_login_from_a_missing_login() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("claude");
-        std::fs::create_dir(&home).unwrap();
-        let config = Config {
-            claude: vec![home.clone()], default_claude_home: None, codex: vec![], agy: vec![],
-            custom_homes: Default::default(), live_usage: false, allow_agy_cli: false, data: root.path().join("data"),
-            agy_target: "unused-fixture".into(), agy_running: || Ok(false), cloud_code_hosts: vec![], agy_cli: None,
-            clock: Arc::new(crate::clock::SystemClock), userinfo_url: None, auto_discover: false, login_settle_ms: 0,
-        };
-        let mut backend = Backend::new(config, Arc::new(crate::http::Reqwest::default()));
-        let file = home.join(".credentials.json");
-        std::fs::write(&file, b"{").unwrap();
-        assert!(backend.begin(Provider::Claude, true).is_none());
-        assert_eq!(backend.skip_reason(&[Provider::Claude]), "read_error");
-        std::fs::remove_file(file).unwrap();
-        assert!(backend.begin(Provider::Claude, true).is_none());
-        assert_eq!(backend.skip_reason(&[Provider::Claude]), "no_login");
-    }
-
-    #[test]
-    fn cached_alias_arrays_must_only_contain_strings() {
-        let mut saved = crate::accounts::Snapshot::default();
-        for (legacy, valid) in [(json!(["v1"]), true), (json!(["v1", 1]), true),
-            (json!([42]), false), (json!([]), false), (json!("v1"), false)] {
-            saved.windows = vec![json!({"id":"w", "label":"week", "utilization":23, "legacyIds":legacy})];
-            let cached = local_windows(&saved, Provider::Codex, 100, 60);
-            assert_eq!(cached[0].get("legacyIds").cloned(), valid.then(|| json!(["v1"])));
-            assert_eq!(crate::live::window_for_id(&cached, "v1"), valid.then(|| &cached[0]));
-        }
-    }
-
-    #[test]
-    fn server_hold_is_bounded_to_one_hour() {
-        let mut holds = HashMap::new();
-        assert_eq!(remember_hold(&mut holds, "a", 123, u64::MAX), 3_600_123);
-    }
-
-    struct TokenMockHttp {
-        tokens: std::sync::Mutex<Vec<String>>,
-        usage_by_token: HashMap<String, f64>,
-    }
-
-    impl TokenMockHttp {
-        fn new(entries: &[(&str, f64)]) -> Self {
-            Self {
-                tokens: std::sync::Mutex::new(Vec::new()),
-                usage_by_token: entries.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
-            }
-        }
-
-        fn recorded_tokens(&self) -> Vec<String> {
-            self.tokens.lock().unwrap().clone()
-        }
-    }
-
-    impl Http for TokenMockHttp {
-        fn send(&self, request: crate::http::Request) -> Result<crate::http::Response, crate::http::Failure> {
-            let token = request.bearer.clone();
-            self.tokens.lock().unwrap().push(token.clone());
-            let used = *self.usage_by_token.get(&token).unwrap_or(&0.0);
-            Ok(crate::http::Response {
-                status: 200,
-                retry_after: None,
-                body: Some(json!({
-                    "plan_type": "plus",
-                    "rate_limit": {
-                        "primary_window": {
-                            "used_percent": used,
-                            "window_minutes": 300,
-                            "resets_at": "2099-01-01T00:00:00Z"
-                        }
-                    }
-                })),
-            })
-        }
-    }
-
-    fn test_codex_config(root: &std::path::Path) -> Config {
-        let home = root.join("codex");
-        std::fs::create_dir_all(&home).unwrap();
-        Config {
-            claude: vec![],
-            default_claude_home: None,
-            codex: vec![home],
-            agy: vec![],
-            custom_homes: Default::default(),
-            live_usage: true,
-            allow_agy_cli: false,
-            data: root.join("data"),
-            agy_target: "unused-fixture".into(),
-            agy_running: || Ok(false),
-            cloud_code_hosts: vec![],
-            agy_cli: None,
-            clock: Arc::new(crate::clock::SystemClock),
-            userinfo_url: None,
-            auto_discover: false,
-            login_settle_ms: 0,
-        }
-    }
-
-    fn save_codex_account(cfg: &Config, store: &Store, subject: &str, token: &str) -> String {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-        let claims = json!({
-            "sub": subject,
-            "email": format!("{subject}@example.invalid")
-        });
-        let id_token = format!("e30.{}.test", URL_SAFE_NO_PAD.encode(claims.to_string()));
-        let auth = json!({
-            "tokens": {
-                "id_token": id_token,
-                "access_token": token,
-                "account_id": format!("ws-{subject}")
-            }
-        });
-        let home = &cfg.codex[0];
-        std::fs::write(home.join("auth.json"), auth.to_string()).unwrap();
-        let login = crate::accounts::read_login(Provider::Codex, home, cfg)
-            .unwrap()
-            .unwrap();
-        let key = login.key.clone().unwrap();
-        store.capture(&login).unwrap();
-        key
-    }
-
-    fn codex_provider(snapshot: &Value) -> &Value {
-        snapshot["providers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["provider"] == "codex")
-            .unwrap()
-    }
-
-    #[test]
-    fn saved_accounts_check_except_updates_inactive_account_without_duplicating_active() {
-        let root = tempfile::tempdir().unwrap();
-        let cfg = test_codex_config(root.path());
-        let store = Store::new(&cfg.data);
-        let inactive_key = save_codex_account(&cfg, &store, "inactive", "tok-inactive");
-        let active_key = save_codex_account(&cfg, &store, "active", "tok-active");
-
-        let http = Arc::new(TokenMockHttp::new(&[("tok-inactive", 42.5), ("tok-active", 15.0)]));
-        let mut backend = Backend::new(cfg.clone(), http.clone());
-        backend.saving = true;
-
-        let (active_job, active_ticket) = backend.begin_current_saved_check(Provider::Codex).unwrap();
-        assert_eq!(active_ticket.account(), active_key);
-        assert_eq!(backend.active_in_flight_key(Provider::Codex), Some(active_key.as_str()));
-
-        let saved_jobs = backend.begin_saved_accounts_check_except(Provider::Codex, Some(active_ticket.account()));
-        assert_eq!(saved_jobs.len(), 1);
-        assert_eq!(saved_jobs[0].0, inactive_key);
-        assert!(backend.begin_saved_accounts_check_except(Provider::Codex, Some(active_ticket.account())).is_empty());
-        assert_eq!(codex_provider(&backend.snapshot())["checkingSavedAccounts"], true);
-
-        let saved_results: Vec<_> = saved_jobs
-            .into_iter()
-            .map(|(key, job)| (key, crate::live::fetch_guarded(http.as_ref(), &cfg, &job, cfg.clock.now_ms())))
-            .collect();
-        backend.finish_saved_accounts_check(Provider::Codex, saved_results);
-        assert_eq!(http.recorded_tokens(), vec!["tok-inactive"]);
-        assert_eq!(codex_provider(&backend.snapshot())["checkingSavedAccounts"], true);
-
-        let active_result = crate::live::fetch_guarded(http.as_ref(), &cfg, &active_job, cfg.clock.now_ms());
-        assert!(backend.finish(active_ticket, active_result).is_none());
-
-        let snap = backend.snapshot();
-        let codex = codex_provider(&snap);
-        assert_eq!(codex["checkingSavedAccounts"], false);
-        assert_eq!(http.recorded_tokens(), vec!["tok-inactive", "tok-active"]);
-
-        let accounts = codex["accounts"].as_array().unwrap();
-        assert_eq!(accounts.len(), 2);
-        let inactive = accounts.iter().find(|a| a["id"] == inactive_key).unwrap();
-        assert_eq!(inactive["current"], false);
-        assert!(inactive["checkedAt"].as_str().is_some_and(|s| !s.is_empty()));
-        assert_eq!(inactive["plan"], "plus");
-        assert_eq!(inactive["windows"][0]["utilization"], 42.5);
-
-        let active = accounts.iter().find(|a| a["id"] == active_key).unwrap();
-        assert_eq!(active["current"], true);
-        assert_eq!(active["windows"][0]["utilization"], 15.0);
-    }
-
-    #[test]
-    fn finish_saved_accounts_check_respects_saving_off_and_removed_accounts() {
-        // Case 1: account saving disabled + store cleared while saved check is in flight.
-        let root = tempfile::tempdir().unwrap();
-        let cfg = test_codex_config(root.path());
-        let store = Store::new(&cfg.data);
-        let inactive_key = save_codex_account(&cfg, &store, "inactive", "tok-inactive");
-        let active_key = save_codex_account(&cfg, &store, "active", "tok-active");
-
-        let http = Arc::new(TokenMockHttp::new(&[("tok-inactive", 63.0)]));
-        let mut backend = Backend::new(cfg.clone(), http.clone());
-        backend.saving = true;
-
-        let saved_jobs = backend.begin_saved_accounts_check_except(Provider::Codex, Some(&active_key));
-        assert_eq!(saved_jobs.len(), 1);
-        assert_eq!(saved_jobs[0].0, inactive_key);
-        assert_eq!(codex_provider(&backend.snapshot())["checkingSavedAccounts"], true);
-
-        let results: Vec<_> = saved_jobs
-            .into_iter()
-            .map(|(key, job)| (key, crate::live::fetch_guarded(http.as_ref(), &cfg, &job, cfg.clock.now_ms())))
-            .collect();
-
-        backend.saving = false;
-        backend.clear_accounts().unwrap();
-        assert_eq!(backend.saved_count().unwrap(), 0);
-
-        backend.finish_saved_accounts_check(Provider::Codex, results);
-        let snap = backend.snapshot();
-        assert_eq!(codex_provider(&snap)["checkingSavedAccounts"], false);
-        assert_eq!(backend.saved_count().unwrap(), 0);
-        assert!(codex_provider(&snap)["accounts"].as_array().unwrap().is_empty());
-
-        // Case 2: one inactive account removed while saving stays enabled; removed account is not resurrected.
-        let root2 = tempfile::tempdir().unwrap();
-        let cfg2 = test_codex_config(root2.path());
-        let store2 = Store::new(&cfg2.data);
-        let removed_key = save_codex_account(&cfg2, &store2, "removed", "tok-removed");
-        let kept_key = save_codex_account(&cfg2, &store2, "kept", "tok-kept");
-        let active_key2 = save_codex_account(&cfg2, &store2, "active", "tok-active");
-
-        let http2 = Arc::new(TokenMockHttp::new(&[("tok-removed", 88.0), ("tok-kept", 27.5)]));
-        let mut backend2 = Backend::new(cfg2.clone(), http2.clone());
-        backend2.saving = true;
-
-        let saved_jobs2 = backend2.begin_saved_accounts_check_except(Provider::Codex, Some(&active_key2));
-        assert_eq!(saved_jobs2.len(), 2);
-
-        let results2: Vec<_> = saved_jobs2
-            .into_iter()
-            .map(|(key, job)| (key, crate::live::fetch_guarded(http2.as_ref(), &cfg2, &job, cfg2.clock.now_ms())))
-            .collect();
-
-        backend2.remove(Provider::Codex, &removed_key).unwrap();
-        assert_eq!(backend2.saved_count().unwrap(), 2);
-
-        backend2.finish_saved_accounts_check(Provider::Codex, results2);
-        let snap2 = backend2.snapshot();
-        let codex2 = codex_provider(&snap2);
-        assert_eq!(codex2["checkingSavedAccounts"], false);
-        assert_eq!(backend2.saved_count().unwrap(), 2);
-        let accounts2 = codex2["accounts"].as_array().unwrap();
-        assert_eq!(accounts2.len(), 2);
-        assert!(accounts2.iter().all(|a| a["id"] != removed_key));
-        let kept = accounts2.iter().find(|a| a["id"] == kept_key).unwrap();
-        assert!(kept["checkedAt"].as_str().is_some_and(|s| !s.is_empty()));
-        assert_eq!(kept["windows"][0]["utilization"], 27.5);
-    }
-}
+mod regression_tests;

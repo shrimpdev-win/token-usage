@@ -33,12 +33,19 @@ pub fn remaining_text(remaining: f64) -> String {
     // Percentage points, shared with src/lib/format.ts. Thresholds still use the raw value.
     const DISPLAY_EPSILON: f64 = 1e-9;
     let whole = (value + DISPLAY_EPSILON).floor() as u8;
-    if value > 0.0 && whole == 0 { T::BelowOne.get().into() } else { format!("{whole}%") }
+    if value > 0.0 && whole == 0 {
+        T::BelowOne.get().into()
+    } else {
+        format!("{whole}%")
+    }
 }
 
 #[test]
 fn remaining_percent_floors_without_reporting_false_zero() {
-    assert_eq!([0.0, 0.5, 1.0, 4.5, 20.9, 100.0].map(remaining_text), ["0%", T::BelowOne.get(), "1%", "4%", "20%", "100%"]);
+    assert_eq!(
+        [0.0, 0.5, 1.0, 4.5, 20.9, 100.0].map(remaining_text),
+        ["0%", T::BelowOne.get(), "1%", "4%", "20%", "100%"]
+    );
 }
 
 pub fn level(remaining: f64) -> Level {
@@ -131,7 +138,10 @@ impl AlertPreferences {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-enum ResetWatch { Waiting, Retry }
+enum ResetWatch {
+    Waiting,
+    Retry,
+}
 
 #[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Monitor {
@@ -169,31 +179,59 @@ impl Monitor {
         Tz::Offset: std::fmt::Display,
     {
         let mut alerts = vec![];
-        self.deliver_at(providers, now, tz, |alert| { alerts.push(alert); Ok(()) });
+        self.deliver_at(providers, now, tz, |alert| {
+            alerts.push(alert);
+            Ok(())
+        });
         alerts
     }
 
     /// None means no delivery was attempted. A failed threshold is retried on a fresh reading.
-    pub fn deliver_at<Tz: TimeZone>(&mut self, providers: &Value, now: i64, tz: &Tz,
-        send: impl FnMut(Alert) -> Result<(), String>) -> Option<Vec<String>>
-    where Tz::Offset: std::fmt::Display {
+    pub fn deliver_at<Tz: TimeZone>(
+        &mut self,
+        providers: &Value,
+        now: i64,
+        tz: &Tz,
+        send: impl FnMut(Alert) -> Result<(), String>,
+    ) -> Option<Vec<String>>
+    where
+        Tz::Offset: std::fmt::Display,
+    {
         self.observe_at(providers, now, tz, true, send)
     }
 
-    pub fn observe_at<Tz: TimeZone>(&mut self, providers: &Value, now: i64, tz: &Tz,
-        enabled: bool, send: impl FnMut(Alert) -> Result<(), String>) -> Option<Vec<String>>
-    where Tz::Offset: std::fmt::Display {
+    pub fn observe_at<Tz: TimeZone>(
+        &mut self,
+        providers: &Value,
+        now: i64,
+        tz: &Tz,
+        enabled: bool,
+        send: impl FnMut(Alert) -> Result<(), String>,
+    ) -> Option<Vec<String>>
+    where
+        Tz::Offset: std::fmt::Display,
+    {
         self.observe_with_alerts_at(providers, now, tz, AlertPreferences::basic(enabled, false), send)
     }
 
-    pub fn observe_with_alerts_at<Tz: TimeZone>(&mut self, providers: &Value, now: i64, tz: &Tz,
-        prefs: AlertPreferences, mut send: impl FnMut(Alert) -> Result<(), String>) -> Option<Vec<String>>
-    where Tz::Offset: std::fmt::Display {
+    pub fn observe_with_alerts_at<Tz: TimeZone>(
+        &mut self,
+        providers: &Value,
+        now: i64,
+        tz: &Tz,
+        prefs: AlertPreferences,
+        mut send: impl FnMut(Alert) -> Result<(), String>,
+    ) -> Option<Vec<String>>
+    where
+        Tz::Offset: std::fmt::Display,
+    {
         let warn = prefs.warn_percent.clamp(2.0, 50.0);
         let critical = prefs.critical_percent.clamp(1.0, (warn - 1.0).max(1.0));
         let mut errors = None;
         for p in providers.as_array().into_iter().flatten() {
-            let Some(account) = p["activeAccountId"].as_str() else { continue };
+            let Some(account) = p["activeAccountId"].as_str() else {
+                continue;
+            };
             let provider = p["provider"].as_str().unwrap_or_default();
             let muted = prefs.muted_providers.contains(provider);
             let label = p["label"].as_str().unwrap_or_default();
@@ -201,12 +239,19 @@ impl Monitor {
                 if w["freshness"].as_str() != Some("fresh") {
                     continue;
                 }
-                let Some(used) = w["utilization"].as_f64() else { continue };
+                let Some(used) = w["utilization"].as_f64() else {
+                    continue;
+                };
                 let remaining = 100.0 - used.clamp(0.0, 100.0);
-                let key = format!("{provider}\u{1f}{account}\u{1f}{}", w["id"].as_str().unwrap_or_default());
+                let key = format!(
+                    "{provider}\u{1f}{account}\u{1f}{}",
+                    w["id"].as_str().unwrap_or_default()
+                );
                 let mut new_cycle = false;
-                if let (Some(end), Some(observed)) = (timestamp(&w["cycleEnd"]), timestamp(&w["observedAt"])) {
-                    let (previous_end, last_observed) = self.cycle_ends.entry(key.clone()).or_insert((end, observed));
+                if let (Some(end), Some(observed)) = (timestamp(&w["cycleEnd"]), timestamp(&w["observedAt"]))
+                {
+                    let (previous_end, last_observed) =
+                        self.cycle_ends.entry(key.clone()).or_insert((end, observed));
                     if observed < *last_observed {
                         if *last_observed > now.saturating_add(60_000) {
                             // Local clock rolled back from a future timestamp: rebase instead of wedging alerts.
@@ -227,7 +272,12 @@ impl Monitor {
                         *last_observed = observed;
                     }
                 }
-                let who = || p["account"]["email"].as_str().map(|e| format!(" ({e})")).unwrap_or_default();
+                let who = || {
+                    p["account"]["email"]
+                        .as_str()
+                        .map(|e| format!(" ({e})"))
+                        .unwrap_or_default()
+                };
                 let name = w["label"].as_str().unwrap_or_default();
                 let low = remaining <= warn;
                 let recovered = remaining > warn + REARM_MARGIN;
@@ -250,12 +300,22 @@ impl Monitor {
                         }
                     }
                 }
-                if low { self.resets.entry(key.clone()).or_insert(ResetWatch::Waiting); }
+                if low {
+                    self.resets.entry(key.clone()).or_insert(ResetWatch::Waiting);
+                }
                 let before = self.seen.get(&key).copied().unwrap_or(Level::Ok);
                 let now_level = next_level_with(before, remaining, warn, critical);
                 if now_level > before {
-                    if !prefs.low || muted { continue; }
-                    let title = if remaining <= 0.0 { T::ExhaustedQuota } else if now_level == Level::Critical { T::CriticalQuota } else { T::LowQuota };
+                    if !prefs.low || muted {
+                        continue;
+                    }
+                    let title = if remaining <= 0.0 {
+                        T::ExhaustedQuota
+                    } else if now_level == Level::Critical {
+                        T::CriticalQuota
+                    } else {
+                        T::LowQuota
+                    };
                     let title = title.get();
                     let mut body = M::alert_remaining(name, remaining_text(remaining)).to_string();
                     if let Some(reset) = timestamp(&w["resetsAt"]).and_then(|r| reset_text(r, now, tz)) {
@@ -263,7 +323,10 @@ impl Monitor {
                         body.push_str(&reset);
                     }
                     let failures = errors.get_or_insert_with(Vec::new);
-                    if let Err(error) = send(Alert { title: format!("{title} · {label}{}", who()), body }) {
+                    if let Err(error) = send(Alert {
+                        title: format!("{title} · {label}{}", who()),
+                        body,
+                    }) {
                         failures.push(error);
                         continue;
                     }
@@ -285,10 +348,27 @@ mod reset_tests {
             "windows":[{"id":"week","label":"Weekly","observedAt":observed,"cycleEnd":end,"utilization":100-remaining,"freshness":freshness}]}])
     }
 
-    fn sample(m: &mut Monitor, account: &str, remaining: u8, observed: i64, end: i64, freshness: &str, enabled: bool) -> Vec<Alert> {
+    fn sample(
+        m: &mut Monitor,
+        account: &str,
+        remaining: u8,
+        observed: i64,
+        end: i64,
+        freshness: &str,
+        enabled: bool,
+    ) -> Vec<Alert> {
         let data = reading(account, remaining, observed, end, freshness);
         let mut sent = Vec::new();
-        m.observe_with_alerts_at(&data, observed, &chrono::Utc, AlertPreferences::basic(false, enabled), |a| { sent.push(a); Ok(()) });
+        m.observe_with_alerts_at(
+            &data,
+            observed,
+            &chrono::Utc,
+            AlertPreferences::basic(false, enabled),
+            |a| {
+                sent.push(a);
+                Ok(())
+            },
+        );
         sent
     }
 
@@ -315,7 +395,10 @@ mod reset_tests {
             let mut m = Monitor::default();
             assert!(sample(&mut m, "a", 10, 10, 200, "fresh", enabled).is_empty());
             assert!(sample(&mut m, "a", 15, 20, 240, "fresh", enabled).is_empty());
-            assert_eq!(sample(&mut m, "a", 24, 241, 600, "fresh", enabled).len(), usize::from(enabled));
+            assert_eq!(
+                sample(&mut m, "a", 24, 241, 600, "fresh", enabled).len(),
+                usize::from(enabled)
+            );
             assert!(sample(&mut m, "a", 24, 242, 600, "fresh", enabled).is_empty());
             assert!(sample(&mut m, "a", 80, 243, 600, "fresh", true).is_empty());
             assert!(sample(&mut m, "a", 20, 244, 600, "fresh", true).is_empty());
@@ -330,9 +413,14 @@ mod reset_tests {
             let mut m = Monitor::default();
             assert!(sample(&mut m, "a", 10, 10, 200, "fresh", true).is_empty());
             let data = reading("a", remaining, observed, end, "fresh");
-            let result = m.observe_with_alerts_at(&data, observed, &chrono::Utc, prefs.clone(), |_| Err("send failed".into()));
+            let result = m.observe_with_alerts_at(&data, observed, &chrono::Utc, prefs.clone(), |_| {
+                Err("send failed".into())
+            });
             assert_eq!(result, Some(vec!["send failed".to_string()]));
-            assert_eq!(sample(&mut m, "a", remaining, observed + 1, end, "fresh", true).len(), 1);
+            assert_eq!(
+                sample(&mut m, "a", remaining, observed + 1, end, "fresh", true).len(),
+                1
+            );
             assert!(sample(&mut m, "a", remaining, observed + 2, end, "fresh", true).is_empty());
         }
     }

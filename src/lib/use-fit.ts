@@ -25,7 +25,10 @@ export function useFitToWindow<T extends HTMLElement>(frameHeight: number) {
   useEffect(() => {
     if (!isTauri()) return;
     const measure = () => {
-      void invoke("set_window_aspect", { ratio: frameHeight / DESIGN_WIDTH, maxHeight: window.screen.availHeight - 48 }).catch(() => {});
+      void invoke("set_window_aspect", {
+        ratio: frameHeight / DESIGN_WIDTH,
+        maxHeight: window.screen.availHeight - 48,
+      }).catch(() => {});
     };
     let resolution: MediaQueryList;
     const watch = () => {

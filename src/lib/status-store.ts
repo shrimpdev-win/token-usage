@@ -35,16 +35,36 @@ export function reduce(state: StoreState, action: Action): StoreState {
     case "push":
       return { ...state, data: newer(state.data, action.data) };
     case "start":
-      return { ...state, commands: { ...state.commands, [action.key]: { requestId: action.requestId, pending: true, error: null } } };
+      return {
+        ...state,
+        commands: {
+          ...state.commands,
+          [action.key]: { requestId: action.requestId, pending: true, error: null },
+        },
+      };
     case "done":
       if (state.commands[action.key]?.requestId !== action.requestId) return state;
       return {
         data: action.data ? newer(state.data, action.data) : state.data,
-        commands: { ...state.commands, [action.key]: { requestId: action.requestId, pending: false, error: null } },
+        commands: {
+          ...state.commands,
+          [action.key]: { requestId: action.requestId, pending: false, error: null },
+        },
       };
     case "fail":
       if (state.commands[action.key]?.requestId !== action.requestId) return state;
-      return { ...state, commands: { ...state.commands, [action.key]: { requestId: action.requestId, pending: false, error: action.error, failedAt: action.at ?? Date.now() } } };
+      return {
+        ...state,
+        commands: {
+          ...state.commands,
+          [action.key]: {
+            requestId: action.requestId,
+            pending: false,
+            error: action.error,
+            failedAt: action.at ?? Date.now(),
+          },
+        },
+      };
     case "dismiss": {
       if (state.commands[action.key]?.pending) return state;
       const commands = { ...state.commands };
@@ -52,9 +72,12 @@ export function reduce(state: StoreState, action: Action): StoreState {
       return { ...state, commands };
     }
     case "restoreFailure":
-      return state.commands[action.key] || !action.failure.error ? state : {
-        ...state, commands: { ...state.commands, [action.key]: action.failure },
-      };
+      return state.commands[action.key] || !action.failure.error
+        ? state
+        : {
+            ...state,
+            commands: { ...state.commands, [action.key]: action.failure },
+          };
   }
 }
 
@@ -70,7 +93,8 @@ export function commandErrors(state: StoreState): { key: string; error: string }
 /** Command errors with the time they failed (ms), for the notification center. */
 export function commandFailures(state: StoreState): { key: string; error: string; at: number }[] {
   return Object.entries(state.commands).flatMap(([key, c]) =>
-    c.error ? [{ key, error: errorText(c.error), at: c.failedAt ?? 0 }] : []);
+    c.error ? [{ key, error: errorText(c.error), at: c.failedAt ?? 0 }] : [],
+  );
 }
 
 /** The error of one command, or null. */

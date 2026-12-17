@@ -47,3 +47,6 @@ src-tauri/gen/
 
 # crash dumps from Git Bash
 *.stackdump
+
+# Windows setup launcher
+installer/target/

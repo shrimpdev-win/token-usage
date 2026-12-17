@@ -1,9 +1,21 @@
 // Contract between the Fluent shell (dashboard.tsx) and its screens.
 import type { Language } from "./i18n";
-import type { ExpectedLogin, Provider, ProviderOptions, DisplayMetric, ThemeMode, OverlayOpacity, ReadoutMode } from "./types";
+import type {
+  ExpectedLogin,
+  Provider,
+  ProviderOptions,
+  DisplayMetric,
+  ThemeMode,
+  OverlayOpacity,
+  ReadoutMode,
+} from "./types";
 
 /** Which screen the flyout shows. */
-export type Route = { name: "home" } | { name: "provider"; provider: Provider; section?: "accounts" } | { name: "settings" } | { name: "alerts" };
+export type Route =
+  | { name: "home" }
+  | { name: "provider"; provider: Provider; section?: "accounts" }
+  | { name: "settings" }
+  | { name: "alerts" };
 
 /**
  * Every user command, keyed for progress/error tracking: `switch:claude`, `remove:codex`,
@@ -11,6 +23,7 @@ export type Route = { name: "home" } | { name: "provider"; provider: Provider; s
  */
 export interface AppActions {
   refreshing?: boolean;
+  refreshingFor?: (provider?: Provider) => boolean;
   pending: (key: string) => boolean;
   /** Last failure of a command key, or null. */
   error: (key: string) => string | null;
@@ -63,11 +76,14 @@ export interface SettingsActions {
 
 /** Native account mutations share one lock per provider. */
 export function accountChangePending(pending: AppActions["pending"], provider: Provider) {
-  return ["switch", "remove", "pin", "recover", "discard", "alias", "folder", "checkSaved"].some(command => pending(`${command}:${provider}`));
+  return ["switch", "remove", "pin", "recover", "discard", "alias", "folder", "checkSaved"].some((command) =>
+    pending(`${command}:${provider}`),
+  );
 }
 
 export function isRoute(value: unknown): value is Route {
   if (!value || typeof value !== "object" || !("name" in value)) return false;
-  if (value.name === "provider") return "provider" in value && ["claude", "codex", "agy"].some(p => p === value.provider);
+  if (value.name === "provider")
+    return "provider" in value && ["claude", "codex", "agy"].some((p) => p === value.provider);
   return value.name === "home" || value.name === "settings" || value.name === "alerts";
 }

@@ -27,10 +27,24 @@ impl Drop for Request {
 
 impl Request {
     pub fn get(url: impl Into<String>, bearer: &str) -> Self {
-        Self { method: Method::Get, url: url.into(), bearer: bearer.into(), headers: vec![], body: None, timeout: TIMEOUT }
+        Self {
+            method: Method::Get,
+            url: url.into(),
+            bearer: bearer.into(),
+            headers: vec![],
+            body: None,
+            timeout: TIMEOUT,
+        }
     }
     pub fn post(url: impl Into<String>, bearer: &str, body: Value) -> Self {
-        Self { method: Method::Post, url: url.into(), bearer: bearer.into(), headers: vec![], body: Some(body), timeout: TIMEOUT }
+        Self {
+            method: Method::Post,
+            url: url.into(),
+            bearer: bearer.into(),
+            headers: vec![],
+            body: Some(body),
+            timeout: TIMEOUT,
+        }
     }
     pub fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
         self.headers.push((name, value.into()));
@@ -46,9 +60,15 @@ pub fn retry_after(value: &str, now_ms: i64) -> Option<u64> {
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(seconds);
     }
-    let at = chrono::DateTime::parse_from_rfc2822(value).ok().map(|d| d.timestamp_millis())
-        .or_else(|| ["%A, %d-%b-%y %H:%M:%S GMT", "%a %b %e %H:%M:%S %Y"].iter()
-            .find_map(|format| chrono::NaiveDateTime::parse_from_str(value, format).ok()).map(|d| d.and_utc().timestamp_millis()))?;
+    let at = chrono::DateTime::parse_from_rfc2822(value)
+        .ok()
+        .map(|d| d.timestamp_millis())
+        .or_else(|| {
+            ["%A, %d-%b-%y %H:%M:%S GMT", "%a %b %e %H:%M:%S %Y"]
+                .iter()
+                .find_map(|format| chrono::NaiveDateTime::parse_from_str(value, format).ok())
+                .map(|d| d.and_utc().timestamp_millis())
+        })?;
     Some(at.saturating_sub(now_ms).max(0).saturating_add(999) as u64 / 1000)
 }
 
@@ -95,11 +115,21 @@ fn classify_reqwest_error(e: &reqwest::Error) -> Failure {
         cur = err.source();
     }
     let lower = chain.to_ascii_lowercase();
-    if lower.contains("certificate") || lower.contains("tls") || lower.contains("ssl") || lower.contains("handshake") || lower.contains("invalidpeer") || lower.contains("unknownissuer") {
+    if lower.contains("certificate")
+        || lower.contains("tls")
+        || lower.contains("ssl")
+        || lower.contains("handshake")
+        || lower.contains("invalidpeer")
+        || lower.contains("unknownissuer")
+    {
         Failure::Tls
     } else if lower.contains("proxy") || lower.contains("407") {
         Failure::Proxy
-    } else if lower.contains("dns") || lower.contains("lookup") || lower.contains("resolve") || lower.contains("no such host") {
+    } else if lower.contains("dns")
+        || lower.contains("lookup")
+        || lower.contains("resolve")
+        || lower.contains("no such host")
+    {
         Failure::Dns
     } else if e.is_connect() {
         Failure::Connect
@@ -118,11 +148,15 @@ pub struct Reqwest {
 }
 impl Reqwest {
     pub fn new() -> Self {
-        Self { client: Default::default() }
+        Self {
+            client: Default::default(),
+        }
     }
     fn client(&self) -> Result<reqwest::blocking::Client, Failure> {
         let mut slot = self.client.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(client) = slot.as_ref() { return Ok(client.clone()); }
+        if let Some(client) = slot.as_ref() {
+            return Ok(client.clone());
+        }
         let builder = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("token-usage-desktop");
@@ -143,11 +177,21 @@ impl Reqwest {
             .send()
             .map_err(|e| classify_reqwest_error(&e))?;
         let status = response.status().as_u16();
-        let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| retry_after(v, crate::accounts::now_ms()));
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| retry_after(v, crate::accounts::now_ms()));
         let body = if (200..300).contains(&status) {
             read_json(response)?
-        } else { None };
-        Ok(Response { status, retry_after, body })
+        } else {
+            None
+        };
+        Ok(Response {
+            status,
+            retry_after,
+            body,
+        })
     }
 }
 impl Default for Reqwest {
@@ -173,11 +217,21 @@ impl Http for Reqwest {
         }
         let response = builder.send().map_err(|e| classify_reqwest_error(&e))?;
         let status = response.status().as_u16();
-        let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| retry_after(v, crate::accounts::now_ms()));
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| retry_after(v, crate::accounts::now_ms()));
         let body = if (200..300).contains(&status) {
             read_json(response)?
-        } else { None };
-        Ok(Response { status, retry_after, body })
+        } else {
+            None
+        };
+        Ok(Response {
+            status,
+            retry_after,
+            body,
+        })
     }
 }
 
@@ -186,12 +240,24 @@ const MAX_BODY: usize = 1024 * 1024;
 fn read_json(reader: impl std::io::Read) -> Result<Option<Value>, Failure> {
     use std::io::{ErrorKind, Read};
     let mut data = Vec::new();
-    reader.take((MAX_BODY + 1) as u64).read_to_end(&mut data).map_err(|err| {
-        let timed_out = err.kind() == ErrorKind::TimedOut || err.get_ref()
-            .and_then(|e| e.downcast_ref::<reqwest::Error>()).is_some_and(|e| e.is_timeout());
-        if timed_out { Failure::Timeout } else { Failure::Network }
-    })?;
-    if data.len() > MAX_BODY { return Ok(None); }
+    reader
+        .take((MAX_BODY + 1) as u64)
+        .read_to_end(&mut data)
+        .map_err(|err| {
+            let timed_out = err.kind() == ErrorKind::TimedOut
+                || err
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<reqwest::Error>())
+                    .is_some_and(|e| e.is_timeout());
+            if timed_out {
+                Failure::Timeout
+            } else {
+                Failure::Network
+            }
+        })?;
+    if data.len() > MAX_BODY {
+        return Ok(None);
+    }
     Ok(serde_json::from_slice(&data).ok())
 }
 
@@ -200,7 +266,9 @@ fn body_limits_and_read_failures_are_distinct() {
     use std::io;
     struct Slow;
     impl io::Read for Slow {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> { Err(io::ErrorKind::TimedOut.into()) }
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::TimedOut.into())
+        }
     }
     let mut data = vec![b' '; MAX_BODY];
     data[0] = b'1';

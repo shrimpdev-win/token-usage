@@ -7,7 +7,10 @@ export function createClock(intervalMs: number) {
     snapshot: () => now,
     subscribe(notify: () => void) {
       let timer: ReturnType<typeof setInterval> | undefined;
-      const tick = () => { now = Date.now(); notify(); };
+      const tick = () => {
+        now = Date.now();
+        notify();
+      };
       const visibility = () => {
         clearInterval(timer);
         if (document.visibilityState !== "hidden") {
@@ -17,7 +20,10 @@ export function createClock(intervalMs: number) {
       };
       visibility();
       document.addEventListener("visibilitychange", visibility);
-      return () => { clearInterval(timer); document.removeEventListener("visibilitychange", visibility); };
+      return () => {
+        clearInterval(timer);
+        document.removeEventListener("visibilitychange", visibility);
+      };
     },
   };
 }

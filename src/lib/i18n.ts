@@ -19,7 +19,9 @@ let locale = resolveLocale();
 const listeners = new Set<() => void>();
 export function subscribeLocale(listener: () => void) {
   listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return () => {
+    listeners.delete(listener);
+  };
 }
 export const getLocale = () => locale;
 export function applyLocale(next: Locale) {
@@ -38,7 +40,9 @@ export function tr(key: MessageKey, ...args: (string | number)[]): string {
 
 /** Keep the key for a local failure while the user switches languages. */
 export class FlyoutError extends Error {
-  constructor(readonly key: MessageKey) { super(tr(key)); }
+  constructor(readonly key: MessageKey) {
+    super(tr(key));
+  }
 }
 
 export type ErrorDetail = string | FlyoutError;

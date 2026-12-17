@@ -4,6 +4,25 @@ All notable changes to Token Usage are documented in this file.
 
 Official Windows installers are distributed on [shrimpdev.win](https://shrimpdev.win/en/programs/token-usage/) ([한국어](https://shrimpdev.win/ko/programs/token-usage/)).
 
+## [0.4.0] - 2026-12-17
+
+### Changed
+
+- Aligned quota rows, account actions and timestamps. The current account appears first. Saved accounts can show separate sign-in, rate limit and lookup failures.
+- Unified type, spacing and colors across light, dark and high contrast themes. The language and settings menus support keyboard navigation and native fallback.
+- Added a custom Windows setup EXE with a light and dark WebView2 interface, startup and desktop options, version checks and an embedded NSIS fallback. Added localized MSI packages in English, Korean, Simplified Chinese and Japanese.
+
+### Fixed
+
+- Read Windows 11 taskbar button boundaries, leave space for shell changes and move to the overlay when there is no safe position. Recover from lost window state and retry interrupted shell measurement.
+- Made the entire widget clickable, including the gaps between services. Clicking the widget immediately after a flyout closes can reopen it.
+- Isolated provider refreshes, preserved results across concurrent requests and rechecked status on resume. Manual refresh respects rate limits and the Antigravity CLI permission.
+- Prevented late account responses from replacing newer sign-ins. Limited concurrent saved-account checks and recovered from lost IPC responses.
+
+### Development
+
+- Added shared format checks, browser layout checks and synthetic tests for keyboard focus, refresh recovery and taskbar rendering at several display scales.
+
 ## [0.3.0] - 2026-12-09
 
 ### Changed

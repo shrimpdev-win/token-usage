@@ -1,7 +1,7 @@
 [package]
 name = "token-usage"
-version = "0.3.0"
-description = "CLI plan limits and account switcher"
+version = "0.4.0"
+description = "Track plan limits and switch Claude Code, Codex and Antigravity CLI accounts from the Windows taskbar."
 authors = ["shrimpdev"]
 license = "GPL-3.0-only"
 homepage = "https://shrimpdev.win/en/programs/token-usage/"

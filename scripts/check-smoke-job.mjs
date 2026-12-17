@@ -29,32 +29,48 @@ async function until(check) {
   assert.fail("Timed out waiting for smoke process lifecycle");
 }
 function alive(pid) {
-  try { process.kill(pid, 0); return true; }
-  catch (e) { if (e.code === "ESRCH") return false; throw e; }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    if (e.code === "ESRCH") return false;
+    throw e;
+  }
 }
 
 for (const first of ["app", "runner"]) {
-  test(first + " exits first without leaving descendants or stopping an unrelated process", { skip: process.platform !== "win32" }, async () => {
-    const dir = await mkdtemp(join(tmpdir(), "smoke-job-test-"));
-    const pids = join(dir, "pids.json");
-    const supervisor = process.env.SMOKE_JOB_RUNNER || resolve("src-tauri/target/debug/examples/smoke_job.exe");
-    const control = spawn(process.execPath, ["-e", idle], { stdio: "ignore" });
-    const runner = spawn(process.execPath, ["-e", owner], { stdio: ["ignore", "ignore", "inherit"],
-      env: { ...process.env, PIDS: pids, SUPERVISOR: supervisor, APP_EXITS: first === "app" ? "1" : "0" } });
-    try {
-      const owned = await until(async () => {
-        try { return JSON.parse(await readFile(pids, "utf8")); } catch { return false; }
+  test(
+    first + " exits first without leaving descendants or stopping an unrelated process",
+    { skip: process.platform !== "win32" },
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "smoke-job-test-"));
+      const pids = join(dir, "pids.json");
+      const supervisor =
+        process.env.SMOKE_JOB_RUNNER || resolve("src-tauri/target/debug/examples/smoke_job.exe");
+      const control = spawn(process.execPath, ["-e", idle], { stdio: "ignore" });
+      const runner = spawn(process.execPath, ["-e", owner], {
+        stdio: ["ignore", "ignore", "inherit"],
+        env: { ...process.env, PIDS: pids, SUPERVISOR: supervisor, APP_EXITS: first === "app" ? "1" : "0" },
       });
-      if (first === "runner") {
-        assert.ok(owned.every(alive));
+      try {
+        const owned = await until(async () => {
+          try {
+            return JSON.parse(await readFile(pids, "utf8"));
+          } catch {
+            return false;
+          }
+        });
+        if (first === "runner") {
+          assert.ok(owned.every(alive));
+          runner.kill();
+        }
+        await until(() => !alive(runner.pid) && owned.every((pid) => !alive(pid)));
+        assert.ok(alive(control.pid));
+      } finally {
         runner.kill();
+        control.kill();
+        await rm(dir, { recursive: true, force: true, maxRetries: 5 });
       }
-      await until(() => !alive(runner.pid) && owned.every(pid => !alive(pid)));
-      assert.ok(alive(control.pid));
-    } finally {
-      runner.kill();
-      control.kill();
-      await rm(dir, { recursive: true, force: true, maxRetries: 5 });
-    }
-  });
+    },
+  );
 }
