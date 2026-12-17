@@ -6,7 +6,7 @@
   <a href="https://shrimpdev.win/ko/programs/token-usage/"><img alt="shrimpdev.win 다운로드" src="https://img.shields.io/badge/Download-shrimpdev.win-0f6cbd"></a>
   <a href="https://github.com/shrimpdev-win/token-usage/actions/workflows/ci.yml"><img alt="CI Checks" src="https://github.com/shrimpdev-win/token-usage/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0-blue"></a>
-  <a href="https://shrimpdev.win/ko/programs/token-usage/"><img alt="Version v0.4.1" src="https://img.shields.io/badge/Version-v0.4.1-326d54"></a>
+  <a href="https://shrimpdev.win/ko/programs/token-usage/"><img alt="Version v0.4.2" src="https://img.shields.io/badge/Version-v0.4.2-326d54"></a>
   <img alt="Tauri 2 · Rust · React 19" src="https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-43556c">
   <img alt="Windows x64" src="https://img.shields.io/badge/Platform-Windows%20x64-0078d4">
   <img alt="EN · KO · ZH · JA" src="https://img.shields.io/badge/Languages-EN%20%C2%B7%20KO%20%C2%B7%20ZH%20%C2%B7%20JA-654e88">
@@ -55,7 +55,7 @@ Windows 작업표시줄에서 **Claude Code**, **Codex**, **Antigravity**의 남
 - **English**: [**Download Token Usage on shrimpdev.win**](https://shrimpdev.win/en/programs/token-usage/)
 - **简体中文**: [在 shrimpdev.win 下载](https://shrimpdev.win/zh/programs/token-usage/) · **日本語**: [shrimpdev.win でダウンロード](https://shrimpdev.win/ja/programs/token-usage/)
 
-현재 Windows 계정에 설치하려면 `Token Usage_0.4.1_x64-setup.exe`를 실행하세요. 설치 창에서 자동 시작과 바탕 화면 바로가기를 선택할 수 있습니다. WebView2 설치 화면을 열 수 없으면 기본 NSIS 설치 마법사로 전환됩니다. 관리자가 일괄 배포할 때는 해당 언어의 MSI를 사용할 수 있습니다. 업데이트할 때는 기존 설치와 같은 형식을 사용하세요.
+현재 Windows 계정에 설치하려면 `Token Usage_0.4.2_x64-setup.exe`를 실행하세요. 설치 창에서 자동 시작과 바탕 화면 바로가기를 선택할 수 있습니다. WebView2 설치 화면을 열 수 없으면 기본 NSIS 설치 마법사로 전환됩니다. 관리자가 일괄 배포할 때는 해당 언어의 MSI를 사용할 수 있습니다. 업데이트할 때는 기존 설치와 같은 형식을 사용하세요.
 
 ### 단축키
 

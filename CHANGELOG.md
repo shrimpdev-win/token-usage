@@ -4,6 +4,10 @@ All notable changes to Token Usage are documented in this file.
 
 Official Windows installers are distributed on [shrimpdev.win](https://shrimpdev.win/en/programs/token-usage/) ([한국어](https://shrimpdev.win/ko/programs/token-usage/)).
 
+## [0.4.2] - 2026-12-17
+
+- Show Antigravity limits from the signed-in CLI without a false permissions warning when the quota summary endpoint returns 403.
+
 ## [0.4.1] - 2026-12-17
 
 - Detect Antigravity CLI sign-ins stored in the unified Windows credential entry so usage refreshes after login.

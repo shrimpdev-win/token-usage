@@ -389,7 +389,13 @@ impl FetchError {
 pub fn classify(r: &Response) -> FetchError {
     match r.status {
         401 => FetchError::new("auth", T::ExpiredSignIn, false),
-        403 => FetchError::new("forbidden", T::Forbidden, false),
+        403 => {
+            let retry_after = r.retry_after.filter(|seconds| *seconds > 0);
+            FetchError {
+                retry_after,
+                ..FetchError::new("forbidden", T::Forbidden, retry_after.is_some())
+            }
+        }
         429 => FetchError {
             retry_after: r.retry_after,
             ..FetchError::new("rate_limited", T::RateLimited, true)

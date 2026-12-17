@@ -720,6 +720,11 @@ pub(crate) fn fetch_with_cache(
             });
             out.cli_failed = true;
         }
+        // The signed-in CLI can supply quota independently of the internal RPC.
+        // A server hold can return cached data only and must remain visible.
+        (Err(e), Ok(report)) if e.code == "forbidden" && e.retry_after.is_none() => {
+            return apply_cli_report(report, out, e);
+        }
         (Err(e), Ok(report)) => {
             let mut windows = report.windows;
             out.disabled_ids.extend(report.disabled);
@@ -737,6 +742,21 @@ pub(crate) fn fetch_with_cache(
 
 fn incomplete_usage() -> FetchError {
     FetchError::new("schema", T::AgyIncomplete, true)
+}
+
+fn apply_cli_report(report: UsageReport, out: &mut Fetched, empty: FetchError) -> Result<(), FetchError> {
+    if !report.covers(&GEMINI_LIMITS) {
+        out.partial_error = Some(incomplete_usage());
+        out.cli_failed = true;
+    }
+    out.disabled_ids.extend(report.disabled);
+    out.windows = report.windows;
+    out.windows
+        .retain(|w| !w["id"].as_str().is_some_and(|id| out.disabled_ids.contains(id)));
+    if out.windows.is_empty() && out.disabled_ids.is_empty() {
+        return Err(empty);
+    }
+    Ok(())
 }
 
 /// When the stored OAuth access token is expired, try `agy -p /usage` once if the CLI is
@@ -758,20 +778,7 @@ pub fn fetch_expired(
         return Err(expired_error());
     };
     match cli.usage_report_uncached(token, deadline, &GEMINI_LIMITS) {
-        Ok(report) => {
-            if !report.covers(&GEMINI_LIMITS) {
-                out.partial_error = Some(incomplete_usage());
-                out.cli_failed = true;
-            }
-            let mut windows = report.windows;
-            out.disabled_ids.extend(report.disabled);
-            windows.retain(|w| !w["id"].as_str().is_some_and(|id| out.disabled_ids.contains(id)));
-            if windows.is_empty() && out.disabled_ids.is_empty() {
-                return Err(expired_error());
-            }
-            out.windows = windows;
-            Ok(())
-        }
+        Ok(report) => apply_cli_report(report, out, expired_error()),
         Err(e) if e.code == CLI_UNAVAILABLE => Err(expired_error()),
         Err(e) => Err(e),
     }

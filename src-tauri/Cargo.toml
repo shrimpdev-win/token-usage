@@ -1,6 +1,6 @@
 [package]
 name = "token-usage"
-version = "0.4.1"
+version = "0.4.2"
 description = "Track plan limits and switch Claude Code, Codex and Antigravity CLI accounts from the Windows taskbar."
 authors = ["shrimpdev"]
 license = "GPL-3.0-only"

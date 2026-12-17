@@ -2989,6 +2989,58 @@ fn missing_gemini_cli_rows_are_partial_until_explicitly_disabled() {
 }
 
 #[test]
+fn agy_forbidden_summary_uses_signed_in_cli_without_masking_failures() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = config(tmp.path());
+    let runner = FakeCli::new();
+    cfg.agy_cli = Some(Arc::new(agy::Cli::new(runner.clone(), cfg.clock.clone())));
+    let denied = mock(|_| {
+        Ok(Response {
+            status: 403,
+            retry_after: None,
+            body: None,
+        })
+    });
+    let fetch = |cfg: &Config| token_usage_lib::live::fetch(denied.as_ref(), cfg, &agy_job(), now_ms());
+    let hold = mock(|_| {
+        Ok(Response {
+            status: 403,
+            retry_after: Some(120),
+            body: None,
+        })
+    });
+    let held = || token_usage_lib::live::fetch(hold.as_ref(), &cfg, &agy_job(), now_ms());
+    let error = held().err().unwrap();
+    assert_eq!(error.retry_after, Some(120));
+    assert!(error.retryable);
+    assert!(!runner
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(args, _)| args == &["-p", "/usage"]));
+    let weekly = "Gemini Models\tWeekly Limit Remaining\t80%\t2099-01-01T00:00:00Z\n";
+    *runner.output.lock().unwrap() = Ok(weekly.into());
+    let partial = fetch(&cfg).unwrap();
+    assert_eq!(partial.windows.len(), 1);
+    assert_eq!(partial.partial_error.unwrap().code, "schema");
+    *runner.output.lock().unwrap() = Ok(format!(
+        "{weekly}Gemini Models\tFive Hour Limit Remaining\t90%\t2099-01-01T00:00:00Z\n"
+    ));
+    for _ in 0..2 {
+        let full = fetch(&cfg).unwrap();
+        assert_eq!(full.windows.len(), 2);
+        assert!(full.partial_error.is_none() && !full.cli_failed);
+    }
+    let calls = runner.calls.lock().unwrap().len();
+    let cached = held().unwrap();
+    assert_eq!(cached.partial_error.unwrap().retry_after, Some(120));
+    assert_eq!(runner.calls.lock().unwrap().len(), calls);
+    cfg.allow_agy_cli = false;
+    assert_eq!(fetch(&cfg).err().unwrap().code, "forbidden");
+}
+
+#[test]
 fn agy_mixed_sources_keep_times_and_rpc_failure_is_not_success() {
     use token_usage_lib::live::{fetch, FetchError};
     let tmp = tempfile::tempdir().unwrap();

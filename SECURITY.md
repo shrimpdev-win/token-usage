@@ -4,7 +4,7 @@
 
 Email **shrimpdev001@gmail.com** privately. Include the Token Usage version, Windows version, affected feature, steps to reproduce using synthetic data, and the observed impact. Never attach real OAuth tokens, credential files, or unredacted personal paths/emails. Please coordinate public disclosure with the maintainer.
 
-## Data and security model in v0.4.1
+## Data and security model in v0.4.2
 
 - **Network access.** Quota and profile requests go to the services you enable. Checking for updates in Settings requests the version manifest from `shrimpdev.win`. The UI font and icons are bundled locally.
 - **Rust-only token handling.** OAuth tokens are read and sent strictly inside the Rust backend and are never exposed to the WebView DOM, logs, notifications, or diagnostics. Diagnostics mask emails and local user paths.
